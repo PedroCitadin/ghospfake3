@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GHosp - Menu Principal</title>
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <div class="container">
+        <h1>GHosp - Menu Principal</h1>
+        <div class="menu">
+            <a href="paciente.html" class="menu-item">
+                <span class="menu-icon">👤</span>
+                Consulta de Pacientes
+            </a>
+            <a href="atendimento.html" class="menu-item">
+                <span class="menu-icon">🏥</span>
+                Consulta de Atendimentos
+            </a>
+            <button onclick="sair()" class="menu-item btn-sair">
+                <span class="menu-icon">🚪</span>
+                Sair
+            </button>
+        </div>
+    </div>
+
+    <script>
+        async function sair() {
+            try {
+                await fetch('/sair', { method: 'POST' });
+                window.close();
+            } catch (error) {
+                console.error('Erro ao sair:', error);
+                alert('Erro ao sair do sistema');
+            }
+        }
+    </script>
+</body>
+</html>

@@ -171,13 +171,14 @@
                 const btnExportar = document.getElementById('btn-exportar-pdf');
                 
                 // Formatar datas
-                const dataIntern = new Date(atendimento.data_intern).toLocaleString('pt-BR');
-                const dataAlta = atendimento.data_alta ? new Date(atendimento.data_alta).toLocaleString('pt-BR') : 'Não registrada';
-                
+                const dataIntern = new Date(atendimento.data_intern).toLocaleDateString('pt-BR');
+                const dataA = atendimento.data_alta ? new Date(atendimento.data_alta).toLocaleDateString('pt-BR') : 'Não registrada';
+                const horaA = atendimento.alta_hora ?  atendimento.alta_hora : '';
+                const dataAlta = `${dataA} - ${horaA}`
                 detalhesDiv.innerHTML = `
                     <p><strong>Código:</strong> ${atendimento.nro_intern}</p>
                     <p><strong>Paciente:</strong> ${atendimento.nome_paciente}</p>
-                    <p><strong>Data de Atendimento:</strong> ${dataIntern}</p>
+                    <p><strong>Data de Atendimento:</strong> ${dataIntern} - ${atendimento.int_hora}</p>
                     <p><strong>Data de Alta:</strong> ${dataAlta}</p>
                 `;
                 

@@ -204,6 +204,13 @@ async function gerarPdf(internId) {
       WHERE p.intern_id = $1
       ORDER BY rec.id
     `, [internId]);
+      const { rows: receitas } = await pool.query(`
+      SELECT ra.id, ra.intern_id, ra.medico_id, ra.obs, ra.created_at, ra.updated_at, ra.tiporec_id, ra.inativo, ra.receita_bloco,
+             (SELECT nome FROM medicos WHERE user_id = ra.medico_id) AS medico_nome
+      FROM prescricao.receitaaltas ra
+            WHERE ra.intern_id = $1
+      ORDER BY ra.created_at
+    `, [internId]);
 
     // =================================================================
     // MONTAGEM DO PDF
@@ -443,6 +450,40 @@ async function gerarPdf(internId) {
            .moveDown(0.3);
       });
     });
+
+ 
+    // 9. RECEITAS
+   for (const receita of receitas) {
+      const { rows: itens } = await pool.query(`
+        SELECT matmed_nome, modo_usar
+        FROM prescricao.receitaaltaitens
+        WHERE receitaalta_id = $1
+      `, [receita.id]);
+
+      doc.addPage();
+
+      desenharBloco(doc, 'RECEITA MÉDICA', () => {
+        doc.font('Helvetica-Bold')
+           .text(`Médico Responsável: ${receita.medico_nome || 'Não informado'}`)
+           .moveDown(0.2);
+
+        doc.font('Helvetica-Bold')
+           .text(`Data da Receita: ${formataDataHora(receita.created_at)}`)
+           .moveDown(0.5);
+
+        if (itens.length === 0) {
+          doc.text('Nenhum item registrado para esta receita.');
+          return;
+        }
+
+        doc.font('Helvetica');
+        itens.forEach(item => {
+          doc.text(`• ${item.matmed_nome || ''} - ${item.modo_usar || ''}`)
+             .moveDown(0.2);
+        });
+      });
+    }
+
 
     // Rodapé
     const dataGeracao = new Date().toLocaleString('pt-BR');

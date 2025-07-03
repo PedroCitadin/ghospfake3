@@ -210,6 +210,65 @@ app.get('/api/atendimentos/:id/pdf', async (req, res) => {
   }
 });
 
+
+app.get('/api/relatorio-atendimentos', async (req, res) => {
+  try {
+    const { dataInicio, dataFim } = req.query;
+
+    if (!dataInicio || !dataFim) {
+      return res.status(400).json({ error: 'Parâmetros dataInicio e dataFim são obrigatórios.' });
+    }
+
+    const query = `
+      SELECT 
+        nome_paciente, 
+        nro_intern, 
+        data_intern, 
+        int_hora, 
+        data_alta, 
+        alta_hora,
+        (SELECT descricao FROM public.convenio pc WHERE pc.convenio = ate.convenio) AS convenio,
+        (SELECT nome FROM public.medicos WHERE id = med_responsavel) AS medico,
+        (SELECT descricao FROM public.clinica WHERE clinica = ate.clinica) AS convenio_clinica,
+        (SELECT descricao FROM gestho.caracinterns WHERE id = caracintern_id) AS caract
+      FROM public.intern ate 
+      WHERE tipo_pac = 2 
+        AND caracintern_id NOT IN (1)
+        AND data_intern BETWEEN $1::date AND $2::date
+      ORDER BY data_intern
+    `;
+
+    const params = [dataInicio, dataFim];
+    const result = await db.query(query, params);
+    res.json(result.rows);
+  } catch (error) {
+    console.error('Erro ao buscar relatório de atendimentos:', error);
+    res.status(500).json({ error: 'Erro ao buscar relatório de atendimentos' });
+  }
+});
+const { gerarRelatorioAtendimentos } = require('./services/gerarRelatorioAtendimentos');
+
+app.get('/api/relatorio-atendimentos/pdf', async (req, res) => {
+  try {
+    const { dataInicio, dataFim } = req.query;
+
+    if (!dataInicio || !dataFim) {
+      return res.status(400).json({ error: 'Parâmetros dataInicio e dataFim são obrigatórios.' });
+    }
+
+    const doc = await gerarRelatorioAtendimentos(dataInicio, dataFim);
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename=relatorio_atendimentos.pdf`);
+    doc.pipe(res);
+  } catch (error) {
+    console.error('Erro ao gerar relatório PDF:', error);
+    res.status(500).json({ error: 'Erro ao gerar relatório PDF' });
+  }
+});
+
+
+
 // Rota para encerrar o servidor
 app.post('/sair', (req, res) => {
   res.sendStatus(200);

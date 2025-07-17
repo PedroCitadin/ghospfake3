@@ -18,7 +18,6 @@ async function gerarRelatorioAtendimentos(dataInicio, dataFim) {
     },
   });
 
-  // Cabeçalho
   const desenharCabecalho = () => {
     doc.image("public/logo.png", doc.page.margins.left, 10, { width: 150 });
 
@@ -47,7 +46,6 @@ async function gerarRelatorioAtendimentos(dataInicio, dataFim) {
     doc.y = 70;
   };
 
-  // Aplica cabeçalho em todas as páginas
   doc.on("pageAdded", desenharCabecalho);
   desenharCabecalho();
 
@@ -69,7 +67,7 @@ async function gerarRelatorioAtendimentos(dataInicio, dataFim) {
         AND caracintern_id NOT IN (1)
         AND data_intern BETWEEN $1::date AND $2::date
       ORDER BY data_intern, int_hora
-          `;
+    `;
 
     const { rows } = await pool.query(query, [dataInicio, dataFim]);
 
@@ -127,6 +125,45 @@ async function gerarRelatorioAtendimentos(dataInicio, dataFim) {
           .stroke();
 
         doc.moveDown(1);
+      });
+
+      // Calcular quantidade por convênio
+      const convenios = {};
+      rows.forEach((row) => {
+        const conv = row.convenio || "Não informado";
+        convenios[conv] = (convenios[conv] || 0) + 1;
+      });
+
+      // Adiciona uma nova página para o resumo final
+      doc.addPage();
+      desenharCabecalho();
+
+      // Total geral
+      doc
+        .font("Helvetica-Bold")
+        .fontSize(12)
+        .fillColor("#000")
+        .text(`Total de atendimentos no período: ${rows.length}`, {
+          align: "center",
+        });
+
+      doc.moveDown(1);
+
+      // Detalhamento por convênio
+      doc
+        .font("Helvetica-Bold")
+        .fontSize(11)
+        .text("Quantidade por Convênio:", {
+          align: "left",
+        });
+
+      doc.moveDown(0.5);
+
+      Object.entries(convenios).forEach(([conv, qtd]) => {
+        doc
+          .font("Helvetica")
+          .fontSize(10)
+          .text(`- ${conv}: ${qtd} atendimentos`);
       });
     }
 

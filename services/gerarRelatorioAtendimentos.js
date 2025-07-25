@@ -8,6 +8,11 @@ function formataData(dataStr) {
 }
 
 async function gerarRelatorioAtendimentos(dataInicio, dataFim) {
+   const [ano, mes, dia] = dataInicio.split("-");
+    const dataFormatadaInicial = `${dia}/${mes}/${ano}`;
+    const [ano2, mes2, dia2] = dataFim.split("-");
+    const dataFormatadaFinal = `${dia2}/${mes2}/${ano2}`
+  
   const doc = new PDFDocument({
     margin: 20,
     size: "A4",
@@ -32,7 +37,7 @@ async function gerarRelatorioAtendimentos(dataInicio, dataFim) {
     doc
       .fontSize(10)
       .fillColor("#333333")
-      .text(`Período: ${formataData(dataInicio)} a ${formataData(dataFim)}`, {
+      .text(`Período: ${dataFormatadaInicial} a ${dataFormatadaFinal}`, {
         align: "center",
       });
 

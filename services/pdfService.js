@@ -1,7 +1,15 @@
+// prontuarioPdf.js
 const PDFDocument = require('pdfkit');
 const pool = require('../config/database');
 
-/** Funções auxiliares de formatação de data/hora */
+// NOVO: libs para parsear HTML e decodificar entidades
+const { parseDocument } = require('htmlparser2');
+const { DomUtils } = require('htmlparser2');
+const he = require('he');
+
+/** =========================
+ *  Utilitários de data/hora
+ *  ========================= */
 function formataData(dataStr) {
   if (!dataStr) return '';
   const dt = new Date(dataStr);
@@ -14,9 +22,140 @@ function formataDataHora(dataStr) {
   return dt.toLocaleString('pt-BR');
 }
 
+/** ====================================
+ *  Renderer HTML básico para o PDFKit
+ *  ==================================== */
+
+/** Seleciona a fonte conforme o estilo atual */
+function aplicarFontePorEstilo(doc, estilo) {
+  const { bold, italic } = estilo;
+  if (bold && italic) {
+    doc.font('Helvetica-BoldOblique');
+  } else if (bold) {
+    doc.font('Helvetica-Bold');
+  } else if (italic) {
+    doc.font('Helvetica-Oblique');
+  } else {
+    doc.font('Helvetica');
+  }
+}
+
+/** Quebra de linha "segura" */
+function novaLinha(doc, linhas = 1) {
+  for (let i = 0; i < linhas; i++) {
+    doc.text('\n');
+  }
+}
+
 /**
- * Desenha um bloco com título e conteúdo
+ * Renderiza uma lista (ul/ol) de <li> em PDF.
+ * Para <ul> usa •, para <ol> usa 1., 2., ...
  */
+function renderLista(doc, nodes, estilo, numerada = false, nivel = 0) {
+  let indice = 1;
+  nodes.forEach(node => {
+    if (node.type === 'tag' && node.name === 'li') {
+      const prefixo = numerada ? `${indice}. ` : '• ';
+      aplicarFontePorEstilo(doc, estilo);
+      const opts = estilo.underline ? { underline: true } : {};
+
+      doc.text(' '.repeat(nivel * 2) + prefixo, { continued: true, ...opts });
+      renderHtmlNodes(doc, node.children || [], estilo);
+      doc.text('', { continued: false });
+      indice++;
+    }
+  });
+  novaLinha(doc, 0.3);
+}
+
+/**
+ * Renderiza nós HTML (filhos) respeitando estilos inline.
+ * Suporte: p, div, br, b/strong, i/em, u, ul/ol/li, texto.
+ */
+function renderHtmlNodes(doc, nodes, estiloAtual) {
+  for (const node of nodes) {
+    if (node.type === 'text') {
+      const txt = he.decode(node.data || '');
+      // Evita escrever apenas nós vazios invisíveis
+      if (txt.length === 0) continue;
+
+      aplicarFontePorEstilo(doc, estiloAtual);
+      const opts = estiloAtual.underline ? { underline: true } : {};
+      doc.text(txt, { continued: true, ...opts });
+    } else if (node.type === 'tag') {
+      const tag = (node.name || '').toLowerCase();
+      const estilo = { ...estiloAtual };
+
+      if (tag === 'br') {
+        doc.text('', { continued: false });
+        novaLinha(doc, 1);
+        continue;
+      }
+
+      if (tag === 'p' || tag === 'div') {
+        doc.text('', { continued: false });
+        renderHtmlNodes(doc, node.children || [], estilo);
+        doc.text('', { continued: false });
+        novaLinha(doc, 1);
+        continue;
+      }
+
+      if (tag === 'strong' || tag === 'b') {
+        estilo.bold = true;
+        renderHtmlNodes(doc, node.children || [], estilo);
+        continue;
+      }
+
+      if (tag === 'em' || tag === 'i') {
+        estilo.italic = true;
+        renderHtmlNodes(doc, node.children || [], estilo);
+        continue;
+      }
+
+      if (tag === 'u') {
+        estilo.underline = true;
+        renderHtmlNodes(doc, node.children || [], estilo);
+        continue;
+      }
+
+      if (tag === 'ul') {
+        doc.text('', { continued: false });
+        renderLista(doc, node.children || [], estilo, false);
+        continue;
+      }
+
+      if (tag === 'ol') {
+        doc.text('', { continued: false });
+        renderLista(doc, node.children || [], estilo, true);
+        continue;
+      }
+
+      // Outras tags (ex.: span): renderiza conteúdo interno
+      renderHtmlNodes(doc, node.children || [], estilo);
+    }
+  }
+}
+
+/**
+ * Renderiza um fragmento HTML no PDF, com suporte a tags básicas
+ */
+function renderHtmlToPdf(doc, html, { fontSize = 10 } = {}) {
+  const safeHtml = html || '';
+  const decoded = he.decode(safeHtml);
+  const dom = parseDocument(decoded);
+  const rootChildren = DomUtils.getChildren(dom) || [];
+
+  doc.fontSize(fontSize);
+  const estiloBase = { bold: false, italic: false, underline: false };
+  renderHtmlNodes(doc, rootChildren, estiloBase);
+
+  // Finaliza qualquer "continued"
+  doc.text('', { continued: false });
+}
+
+/** ============================
+ *  Utilitário de bloco seccionado
+ *  ============================ */
 function desenharBloco(doc, titulo, conteudo) {
   // Espaço antes do bloco
   doc.moveDown(0.5);
@@ -27,41 +166,43 @@ function desenharBloco(doc, titulo, conteudo) {
   const boxWidth = doc.page.width - doc.page.margins.left - doc.page.margins.right;
 
   // Título do bloco com fundo cinza
-  doc.rect(startX, startY - 5, boxWidth, 20)
-     .fill('#f0f0f0');
-  
+  doc.rect(startX, startY - 5, boxWidth, 20).fill('#f0f0f0');
+
   doc.font('Helvetica-Bold')
-     .fontSize(12)
-     .fillColor('#333333')
-     .text(titulo, startX + 10, startY)
-     .moveDown(1);
+    .fontSize(12)
+    .fillColor('#333333')
+    .text(titulo, startX + 10, startY)
+    .moveDown(1);
 
   // Linha separadora
   doc.strokeColor('#666666')
-     .lineWidth(1)
-     .moveTo(startX, doc.y)
-     .lineTo(startX + boxWidth, doc.y)
-     .stroke()
-     .moveDown(0.3);
+    .lineWidth(1)
+    .moveTo(startX, doc.y)
+    .lineTo(startX + boxWidth, doc.y)
+    .stroke()
+    .moveDown(0.3);
 
   // Conteúdo
   doc.font('Helvetica')
-     .fontSize(10)
-     .fillColor('#000000');
-  
+    .fontSize(10)
+    .fillColor('#000000');
+
   // Força o cursor para a margem esquerda
   doc.x = doc.page.margins.left;
-  
+
   // Desenhar conteúdo
   conteudo();
-  
+
   // Espaço após o bloco
   doc.moveDown(0.5);
 }
 
+/** ============================
+ *  Geração principal do PDF
+ *  ============================ */
 async function gerarPdf(internId) {
-  const doc = new PDFDocument({ 
-    margin: 20, 
+  const doc = new PDFDocument({
+    margin: 20,
     size: 'A4',
     info: {
       Title: 'Prontuário Eletrônico',
@@ -70,43 +211,43 @@ async function gerarPdf(internId) {
     }
   });
 
-  // Função para desenhar o cabeçalho
+  // Cabeçalho
   const desenharCabecalho = () => {
     // Logo
-    doc.image('public/logo.png', doc.page.margins.left, 10, { width: 150 });
-    
+    try {
+      doc.image('public/logo.png', doc.page.margins.left, 10, { width: 150 });
+    } catch (e) {
+      // Se não tiver logo, segue sem quebrar
+    }
+
     // Título
     doc.font('Helvetica-Bold')
-       .fontSize(18)
-       .fillColor('#333333')
-       .text('PRONTUÁRIO ELETRÔNICO', doc.page.width/2, 30, { align: 'center' });
-    
+      .fontSize(18)
+      .fillColor('#333333')
+      .text('PRONTUÁRIO ELETRÔNICO', doc.page.width / 2, 30, { align: 'center' });
+
     // Linha separadora
     doc.strokeColor('#666666')
-       .lineWidth(1)
-       .moveTo(doc.page.margins.left, 60)
-       .lineTo(doc.page.width - doc.page.margins.right, 60)
-       .stroke();
-    
+      .lineWidth(1)
+      .moveTo(doc.page.margins.left, 60)
+      .lineTo(doc.page.width - doc.page.margins.right, 60)
+      .stroke();
+
     // Ajusta o cursor para começar após o cabeçalho
     doc.y = 70;
 
     // Reset das configurações de fonte
     doc.font('Helvetica')
-       .fontSize(10)
-       .fillColor('#000000');
+      .fontSize(10)
+      .fillColor('#000000');
   };
 
-  // Desenha o cabeçalho na primeira página
+  // Desenha na primeira página e em todas as subsequentes
   desenharCabecalho();
-
-  // Adiciona o cabeçalho em todas as novas páginas
-  doc.on('pageAdded', () => {
-    desenharCabecalho();
-  });
+  doc.on('pageAdded', () => desenharCabecalho());
 
   try {
-    // Buscar dados do atendimento
+    // ------------- Consultas -------------
     const { rows: [cabecalho] } = await pool.query(`
       SELECT 
         i.nro_intern,
@@ -127,7 +268,6 @@ async function gerarPdf(internId) {
       LIMIT 1
     `, [internId]);
 
-    // Buscar triagens
     const { rows: triagens } = await pool.query(`
       SELECT 
         t.id,
@@ -152,7 +292,6 @@ async function gerarPdf(internId) {
       ORDER BY t.hora_triagem
     `, [internId]);
 
-    // Buscar evoluções
     const { rows: evolucoes } = await pool.query(`
       SELECT
         e.id,
@@ -166,7 +305,6 @@ async function gerarPdf(internId) {
       ORDER BY e.data_hora
     `, [internId]);
 
-    // Buscar prescrições
     const { rows: medicamentos } = await pool.query(`
       SELECT r.*
       FROM prescricao.vw_receitas r
@@ -204,19 +342,20 @@ async function gerarPdf(internId) {
       WHERE p.intern_id = $1
       ORDER BY rec.id
     `, [internId]);
-      const { rows: receitas } = await pool.query(`
-      SELECT ra.id, ra.intern_id, ra.medico_id, ra.obs, ra.created_at, ra.updated_at, ra.tiporec_id, ra.inativo, ra.receita_bloco,
-             (SELECT nome FROM medicos WHERE user_id = ra.medico_id) AS medico_nome
+
+    const { rows: receitas } = await pool.query(`
+      SELECT 
+        ra.id, ra.intern_id, ra.medico_id, ra.obs, ra.created_at, ra.updated_at, 
+        ra.tiporec_id, ra.inativo, ra.receita_bloco,
+        (SELECT nome FROM medicos WHERE user_id = ra.medico_id) AS medico_nome
       FROM prescricao.receitaaltas ra
-            WHERE ra.intern_id = $1
+      WHERE ra.intern_id = $1
       ORDER BY ra.created_at
     `, [internId]);
 
-    // =================================================================
-    // MONTAGEM DO PDF
-    // =================================================================
+    // ============ Montagem do PDF ============
 
-    // 1. CABEÇALHO - Dados do Paciente e Atendimento
+    // 1. Cabeçalho - Dados do Paciente e Atendimento
     desenharBloco(doc, 'DADOS DO PACIENTE E ATENDIMENTO', () => {
       if (!cabecalho) {
         doc.text('Nenhum dado encontrado.');
@@ -224,50 +363,48 @@ async function gerarPdf(internId) {
       }
 
       const colWidth = (doc.page.width - doc.page.margins.left - doc.page.margins.right - 20) / 2;
-      
+
       // Coluna 1
       doc.font('Helvetica-Bold').text('Nº Interno:', doc.page.margins.left, doc.y, { continued: true })
-         .font('Helvetica').text(` ${cabecalho.nro_intern || ''}`)
-         .moveDown(0.3);
-      
+        .font('Helvetica').text(` ${cabecalho.nro_intern || ''}`)
+        .moveDown(0.3);
+
       doc.font('Helvetica-Bold').text('Paciente:', doc.page.margins.left, doc.y, { continued: true })
-         .font('Helvetica').text(` ${cabecalho.nome || ''}`)
-         .moveDown(0.3);
-      
+        .font('Helvetica').text(` ${cabecalho.nome || ''}`)
+        .moveDown(0.3);
+
       doc.font('Helvetica-Bold').text('Data Nasc:', doc.page.margins.left, doc.y, { continued: true })
-         .font('Helvetica').text(` ${formataData(cabecalho.data_nasc)}`)
-         .moveDown(0.3);
-      
+        .font('Helvetica').text(` ${formataData(cabecalho.data_nasc)}`)
+        .moveDown(0.3);
+
       doc.font('Helvetica-Bold').text('Sexo:', doc.page.margins.left, doc.y, { continued: true })
-         .font('Helvetica').text(` ${cabecalho.sexo || ''}`)
-         .moveDown(0.3);
-      
+        .font('Helvetica').text(` ${cabecalho.sexo || ''}`)
+        .moveDown(0.3);
+
       doc.font('Helvetica-Bold').text('CPF:', doc.page.margins.left, doc.y, { continued: true })
-         .font('Helvetica').text(` ${cabecalho.cpf || ''}`)
-         .moveDown(0.3);
-      
+        .font('Helvetica').text(` ${cabecalho.cpf || ''}`)
+        .moveDown(0.3);
+
       // Coluna 2
       doc.font('Helvetica-Bold').text('Mãe:', doc.page.margins.left + colWidth + 20, doc.y - 75, { continued: true })
-         .font('Helvetica').text(` ${cabecalho.mae || ''}`)
-         .moveDown(0.3);
-      
+        .font('Helvetica').text(` ${cabecalho.mae || ''}`)
+        .moveDown(0.3);
+
       doc.font('Helvetica-Bold').text('Data Internação:', doc.page.margins.left + colWidth + 20, doc.y, { continued: true })
-         .font('Helvetica').text(` ${formataData(cabecalho.data_intern)} ${cabecalho.int_hora || ''}`)
-         .moveDown(0.3);
-      
+        .font('Helvetica').text(` ${formataData(cabecalho.data_intern)} ${cabecalho.int_hora || ''}`)
+        .moveDown(0.3);
+
       doc.font('Helvetica-Bold').text('Data Alta:', doc.page.margins.left + colWidth + 20, doc.y, { continued: true })
-         .font('Helvetica').text(` ${
-           cabecalho.data_alta ? formataData(cabecalho.data_alta) + ' ' + (cabecalho.alta_hora || '') : 'Ainda internado'
-         }`)
-         .moveDown(0.3);
-      
+        .font('Helvetica').text(` ${cabecalho.data_alta ? formataData(cabecalho.data_alta) + ' ' + (cabecalho.alta_hora || '') : 'Ainda internado'}`)
+        .moveDown(0.3);
+
       doc.font('Helvetica-Bold').text('Convênio:', doc.page.margins.left + colWidth + 20, doc.y, { continued: true })
-         .font('Helvetica').text(` ${cabecalho.convenio || ''}`)
-         .moveDown(0.3);
-      
+        .font('Helvetica').text(` ${cabecalho.convenio || ''}`)
+        .moveDown(0.3);
+
       doc.font('Helvetica-Bold').text('Médico Responsável:', doc.page.margins.left + colWidth + 20, doc.y, { continued: true })
-         .font('Helvetica').text(` ${cabecalho.medico || ''}`)
-         .moveDown(0.3);
+        .font('Helvetica').text(` ${cabecalho.medico || ''}`)
+        .moveDown(0.3);
     });
 
     // 2. TRIAGENS
@@ -279,42 +416,42 @@ async function gerarPdf(internId) {
 
       triagens.forEach((t, i) => {
         if (i > 0) doc.moveDown(0.5);
-        
+
         doc.font('Helvetica-Bold')
-           .text(`${t.hora_triagem || ''}, Enfermeiro(a): ${t.enf || ''}`)
-           .moveDown(0.3);
-        
+          .text(`${t.hora_triagem || ''}, Enfermeiro(a): ${t.enf || ''}`)
+          .moveDown(0.3);
+
         doc.font('Helvetica')
-           .text(`Queixa: ${t.queixa || ''}`)
-           .moveDown(0.3);
-        
+          .text(`Queixa: ${t.queixa || ''}`)
+          .moveDown(0.3);
+
         const colWidth = (doc.page.width - doc.page.margins.left - doc.page.margins.right - 20) / 2;
-        
+
         doc.text(`Peso: ${t.peso_kg || ''} kg`, doc.page.margins.left, doc.y)
-           .text(`Altura: ${t.estatura_cm || ''} cm`, doc.page.margins.left + colWidth + 20, doc.y)
-           .moveDown(0.3);
-        
+          .text(`Altura: ${t.estatura_cm || ''} cm`, doc.page.margins.left + colWidth + 20, doc.y)
+          .moveDown(0.3);
+
         doc.text(`Temperatura: ${t.temperatura || ''}°C`, doc.page.margins.left, doc.y)
-           .text(`PA: ${t.pa_max ||''}/${t.pa_min ||''}`, doc.page.margins.left + colWidth + 20, doc.y)
-           .moveDown(0.3);
-        
+          .text(`PA: ${t.pa_max || ''}/${t.pa_min || ''}`, doc.page.margins.left + colWidth + 20, doc.y)
+          .moveDown(0.3);
+
         doc.text(`FR: ${t.freq_respiratoria || ''}`, doc.page.margins.left, doc.y)
-           .text(`Pulso: ${t.pulsacao ||''}`, doc.page.margins.left + colWidth + 20, doc.y)
-           .moveDown(0.3);
-        
-        doc.text(`Glicemia: ${t.glicemia ||''}`, doc.page.margins.left, doc.y)
-           .text(`SatO2: ${t.sat_so2 ||''}`, doc.page.margins.left + colWidth + 20, doc.y)
-           .moveDown(0.3);
-        
+          .text(`Pulso: ${t.pulsacao || ''}`, doc.page.margins.left + colWidth + 20, doc.y)
+          .moveDown(0.3);
+
+        doc.text(`Glicemia: ${t.glicemia || ''}`, doc.page.margins.left, doc.y)
+          .text(`SatO2: ${t.sat_so2 || ''}`, doc.page.margins.left + colWidth + 20, doc.y)
+          .moveDown(0.3);
+
         doc.text(`Anotações: ${t.anotacoes_enfermagem || ''}`)
-           .moveDown(0.3);
-        
+          .moveDown(0.3);
+
         doc.text(`Escala Manchester: ${t.escala_manchester || ''}`)
-           .moveDown(0.3);
+          .moveDown(0.3);
       });
     });
 
-    // 3. EVOLUÇÕES
+    // 3. EVOLUÇÕES (AGORA COM HTML)
     desenharBloco(doc, 'EVOLUÇÕES', () => {
       if (evolucoes.length === 0) {
         doc.text('Nenhuma evolução registrada.');
@@ -325,20 +462,21 @@ async function gerarPdf(internId) {
         if (i > 0) {
           // Linha separadora entre evoluções
           doc.strokeColor('#cccccc')
-             .lineWidth(0.5)
-             .moveTo(doc.page.margins.left, doc.y)
-             .lineTo(doc.page.width - doc.page.margins.right, doc.y)
-             .stroke()
-             .moveDown(0.5);
+            .lineWidth(0.5)
+            .moveTo(doc.page.margins.left, doc.y)
+            .lineTo(doc.page.width - doc.page.margins.right, doc.y)
+            .stroke()
+            .moveDown(0.5);
         }
-        
+
         doc.font('Helvetica-Bold')
-           .text(`Profissional: ${ev.profissional || ''} (${formataDataHora(ev.data_hora)})`)
-           .moveDown(0.3);
-        
-        doc.font('Helvetica')
-           .text(`Evolução: ${stripHtmlTags(ev.evolucao)}`)
-           .moveDown(0.3);
+          .text(`Profissional: ${ev.profissional || ''} (${formataDataHora(ev.data_hora)})`)
+          .moveDown(0.3);
+
+        // Rótulo + HTML renderizado
+        doc.font('Helvetica-Bold').text('Evolução:', { continued: false });
+        renderHtmlToPdf(doc, ev.evolucao, { fontSize: 10 });
+        doc.moveDown(0.9);
       });
     });
 
@@ -354,17 +492,17 @@ async function gerarPdf(internId) {
 
       medicamentos.forEach((m, i) => {
         if (i > 0) doc.moveDown(0.3);
-        
+
         doc.font('Helvetica-Bold')
-           .text(`${m.matmed_nome || ''}`)
-           .moveDown(0.2);
-        
+          .text(`${m.matmed_nome || ''}`)
+          .moveDown(0.2);
+
         doc.font('Helvetica')
-           .text(`Dose: ${m.dose || ''} ${m.unidade_nm || ''}`)
-           .text(`Via: ${m.viaaplic_via || ''}`)
-           .text(`Intervalo: ${m.intervalo_nm || ''}`)
-           .text(`Observações: ${m.obs || ''}`)
-           .moveDown(0.3);
+          .text(`Dose: ${m.dose || ''} ${m.unidade_nm || ''}`)
+          .text(`Via: ${m.viaaplic_via || ''}`)
+          .text(`Intervalo: ${m.intervalo_nm || ''}`)
+          .text(`Observações: ${m.obs || ''}`)
+          .moveDown(0.3);
       });
     });
 
@@ -377,14 +515,14 @@ async function gerarPdf(internId) {
 
       dietas.forEach((d, i) => {
         if (i > 0) doc.moveDown(0.3);
-        
+
         doc.font('Helvetica-Bold')
-           .text(`${d.nm_dieta || ''}`)
-           .moveDown(0.2);
-        
+          .text(`${d.nm_dieta || ''}`)
+          .moveDown(0.2);
+
         doc.font('Helvetica')
-           .text(`Recomendação: ${d.recomendacao || ''}`)
-           .moveDown(0.3);
+          .text(`Recomendação: ${d.recomendacao || ''}`)
+          .moveDown(0.3);
       });
     });
 
@@ -397,15 +535,15 @@ async function gerarPdf(internId) {
 
       procedimentos.forEach((p, i) => {
         if (i > 0) doc.moveDown(0.3);
-        
+
         doc.font('Helvetica-Bold')
-           .text(`${p.procedimento || ''}`)
-           .moveDown(0.2);
-        
+          .text(`${p.procedimento || ''}`)
+          .moveDown(0.2);
+
         doc.font('Helvetica')
-           .text(`Profissional: ${p.profissional || ''}`)
-           .text(`Complemento: ${p.complemento || ''}`)
-           .moveDown(0.3);
+          .text(`Profissional: ${p.profissional || ''}`)
+          .text(`Complemento: ${p.complemento || ''}`)
+          .moveDown(0.3);
       });
     });
 
@@ -418,15 +556,15 @@ async function gerarPdf(internId) {
 
       exames.forEach((e, i) => {
         if (i > 0) doc.moveDown(0.3);
-        
+
         doc.font('Helvetica-Bold')
-           .text(`${e.procedimento || ''}`)
-           .moveDown(0.2);
-        
+          .text(`${e.procedimento || ''}`)
+          .moveDown(0.2);
+
         doc.font('Helvetica')
-           .text(`Solicitante: ${e.profissional || ''}`)
-           .text(`Data: ${formataDataHora(e.updated_at) || ''}`)
-           .moveDown(0.3);
+          .text(`Solicitante: ${e.profissional || ''}`)
+          .text(`Data: ${formataDataHora(e.updated_at) || ''}`)
+          .moveDown(0.3);
       });
     });
 
@@ -439,21 +577,20 @@ async function gerarPdf(internId) {
 
       recomendacoes.forEach((r, i) => {
         if (i > 0) doc.moveDown(0.3);
-        
+
         doc.font('Helvetica-Bold')
-           .text(`${r.recomendacao || ''}`)
-           .moveDown(0.2);
-        
+          .text(`${r.recomendacao || ''}`)
+          .moveDown(0.2);
+
         doc.font('Helvetica')
-           .text(`Complemento: ${r.complemento || ''}`)
-           .text(`Intervalo: ${r.intervalo_nm || ''}`)
-           .moveDown(0.3);
+          .text(`Complemento: ${r.complemento || ''}`)
+          .text(`Intervalo: ${r.intervalo_nm || ''}`)
+          .moveDown(0.3);
       });
     });
 
- 
     // 9. RECEITAS
-   for (const receita of receitas) {
+    for (const receita of receitas) {
       const { rows: itens } = await pool.query(`
         SELECT matmed_nome, modo_usar
         FROM prescricao.receitaaltaitens
@@ -464,12 +601,12 @@ async function gerarPdf(internId) {
 
       desenharBloco(doc, 'RECEITA MÉDICA', () => {
         doc.font('Helvetica-Bold')
-           .text(`Médico Responsável: ${receita.medico_nome || 'Não informado'}`)
-           .moveDown(0.2);
+          .text(`Médico Responsável: ${receita.medico_nome || 'Não informado'}`)
+          .moveDown(0.2);
 
         doc.font('Helvetica-Bold')
-           .text(`Data da Receita: ${formataDataHora(receita.created_at)}`)
-           .moveDown(0.5);
+          .text(`Data da Receita: ${formataDataHora(receita.created_at)}`)
+          .moveDown(0.5);
 
         if (itens.length === 0) {
           doc.text('Nenhum item registrado para esta receita.');
@@ -479,16 +616,15 @@ async function gerarPdf(internId) {
         doc.font('Helvetica');
         itens.forEach(item => {
           doc.text(`• ${item.matmed_nome || ''} - ${item.modo_usar || ''}`)
-             .moveDown(0.2);
+            .moveDown(0.2);
         });
       });
     }
 
-
     // Rodapé
     const dataGeracao = new Date().toLocaleString('pt-BR');
     doc.fontSize(8)
-       .text(`Documento gerado em: ${dataGeracao}`, doc.page.margins.left, doc.page.height - 50);
+      .text(`Documento gerado em: ${dataGeracao}`, doc.page.margins.left, doc.page.height - 50);
 
     doc.end();
   } catch (err) {
@@ -500,9 +636,4 @@ async function gerarPdf(internId) {
   return doc;
 }
 
-function stripHtmlTags(html) {
-  if (!html) return '';
-  return html.replace(/<[^>]*>/g, '');
-}
-
-module.exports = { gerarPdf }; 
+module.exports = { gerarPdf };

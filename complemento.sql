@@ -52,10 +52,19 @@ SELECT
     id,
     evolucao,
     user_id,
-    (SELECT nome FROM medicos WHERE user_id = user_id) AS profissional,
-    intern_id,
+    (SELECT nome FROM medicos WHERE user_id = user_id limit 1) AS profissional,
+	intern_id,
     data_hora
-FROM prescricao.evolucaomeds;
+FROM prescricao.evolucaomeds
+union
+SELECT 
+    id,
+    evolucao,
+    user_id,
+    (SELECT nome FROM medicos WHERE user_id = user_id limit 1) AS profissional,
+	intern_id,
+    data_hora
+FROM prescricao.evolucaomeds_auxs;
 
 CREATE OR REPLACE VIEW prescricao.solicitacoes_exames_v AS
 SELECT

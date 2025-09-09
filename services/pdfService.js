@@ -305,12 +305,24 @@ async function gerarPdf(internId) {
       ORDER BY e.data_hora
     `, [internId]);
 
+    // *** MEDICAMENTOS: traz também dados da prescrição (número e data) ***
     const { rows: medicamentos } = await pool.query(`
-      SELECT r.*
+      SELECT
+        r.id,
+        r.prescricao_id,
+        r.matmed_nome,
+        r.dose,
+        r.unidade_nm,
+        r.viaaplic_via,
+        r.intervalo_nm,
+        r.obs,
+        p.id AS presc_id,
+        p.id AS presc_num,
+        p.data AS presc_dt
       FROM prescricao.vw_receitas r
       JOIN prescricao.vw_prescricaos p ON r.prescricao_id = p.id
       WHERE p.intern_id = $1
-      ORDER BY r.id
+      ORDER BY p.id, r.id
     `, [internId]);
 
     const { rows: dietas } = await pool.query(`
@@ -352,6 +364,19 @@ async function gerarPdf(internId) {
       WHERE ra.intern_id = $1
       ORDER BY ra.created_at
     `, [internId]);
+
+    // -------- Agrupamento de medicamentos por prescrição --------
+    const medsByPresc = medicamentos.reduce((acc, m) => {
+      const key = m.prescricao_id || m.presc_id;
+      if (!acc[key]) {
+        acc[key] = {
+          header: { num: m.presc_num, dt: m.presc_dt },
+          items: []
+        };
+      }
+      acc[key].items.push(m);
+      return acc;
+    }, {});
 
     // ============ Montagem do PDF ============
 
@@ -483,26 +508,48 @@ async function gerarPdf(internId) {
     // Nova página para prescrições
     doc.addPage();
 
-    // 4. MEDICAMENTOS
+    // 4. MEDICAMENTOS (quebrado por prescrição)
     desenharBloco(doc, 'MEDICAMENTOS', () => {
       if (medicamentos.length === 0) {
         doc.text('Nenhum medicamento prescrito.');
         return;
       }
 
-      medicamentos.forEach((m, i) => {
-        if (i > 0) doc.moveDown(0.3);
+      const grupos = Object.values(medsByPresc);
+
+      grupos.forEach((grupo, idx) => {
+        if (idx > 0) {
+          // separador entre prescrições
+          doc.moveDown(0.6);
+          doc.strokeColor('#cccccc')
+            .lineWidth(0.5)
+            .moveTo(doc.page.margins.left, doc.y)
+            .lineTo(doc.page.width - doc.page.margins.right, doc.y)
+            .stroke()
+            .moveDown(0.4);
+        }
+
+        const tituloPresc = `Prescrição ${grupo.header.num || '(sem número)'} — ${
+          grupo.header.dt ? formataDataHora(grupo.header.dt) : ''
+        }`;
 
         doc.font('Helvetica-Bold')
-          .text(`${m.matmed_nome || ''}`)
-          .moveDown(0.2);
-
-        doc.font('Helvetica')
-          .text(`Dose: ${m.dose || ''} ${m.unidade_nm || ''}`)
-          .text(`Via: ${m.viaaplic_via || ''}`)
-          .text(`Intervalo: ${m.intervalo_nm || ''}`)
-          .text(`Observações: ${m.obs || ''}`)
+          .text(tituloPresc)
           .moveDown(0.3);
+
+        grupo.items.forEach((m, i) => {
+          if (i > 0) doc.moveDown(0.2);
+
+          doc.font('Helvetica-Bold')
+            .text(`${m.matmed_nome || ''}`)
+            .moveDown(0.1);
+
+          doc.font('Helvetica')
+            .text(`Dose: ${m.dose || ''} ${m.unidade_nm || ''}`)
+            .text(`Via: ${m.viaaplic_via || ''}`)
+            .text(`Intervalo: ${m.intervalo_nm || ''}`)
+            .text(`Observações: ${m.obs || ''}`);
+        });
       });
     });
 

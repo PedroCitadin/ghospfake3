@@ -1,44 +1,50 @@
 <!DOCTYPE html>
 <html lang="pt-BR">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>GHosp - Menu Principal</title>
-    <link rel="stylesheet" href="styles.css">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>GHosp - Consulta de Prontuários</title>
+  <link rel="icon" href="logo.png">
+  <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-    <div class="container">
-        <h1>GHosp - Menu Principal</h1>
-        <div class="menu">
-            <a href="paciente.html" class="menu-item">
-                <span class="menu-icon">👤</span>
-                Consulta de Pacientes
-            </a>
-            <a href="atendimento.html" class="menu-item">
-                <span class="menu-icon">🏥</span>
-                Consulta de Atendimentos
-            </a>
-            <a href="relatorio.html" class="menu-item">
-                <span class="menu-icon">📄</span>
-                Relatório de Atendimentos
-            </a>
-            <button onclick="sair()" class="menu-item btn-sair">
-                <span class="menu-icon">🚪</span>
-                Sair
-            </button>
-        </div>
+  <header id="topbar"></header>
+
+  <main class="home">
+    <div class="home-cab">
+      <img src="LogoAHNSF.png" alt="Hospital Nossa Senhora de Fátima">
+      <h1>Consulta de prontuários do sistema antigo</h1>
+      <p>Somente consulta — nenhum dado do banco é alterado por este sistema.</p>
     </div>
 
-    <script>
-        async function sair() {
-            try {
-                await fetch('/sair', { method: 'POST' });
-                window.close();
-            } catch (error) {
-                console.error('Erro ao sair:', error);
-                alert('Erro ao sair do sistema');
-            }
-        }
-    </script>
+    <div class="atalhos-home">
+      <a href="paciente.html" class="card atalho">
+        <div class="ico">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a7 7 0 0 1 14 0v1"/></svg>
+        </div>
+        <h2>Pacientes</h2>
+        <p>Busca por nome (sem precisar de acento), CPF, nascimento, CNS ou nome da mãe. Cadastro completo, alergias e histórico de atendimentos.</p>
+      </a>
+      <a href="atendimento.html" class="card atalho">
+        <div class="ico">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6v4H9z"/><path d="M5 5h14v16H5z"/><path d="M12 11v6M9 14h6"/></svg>
+        </div>
+        <h2>Atendimentos</h2>
+        <p>Prontuário completo: evoluções, anamnese, sinais vitais, prescrições, exames, CIDs, resumo de alta, receitas e atestados. Exporta PDF.</p>
+      </a>
+      <a href="relatorio.html" class="card atalho">
+        <div class="ico">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>
+        </div>
+        <h2>Relatório de atendimentos</h2>
+        <p>Atendimentos por período, convênio e tipo, com totais e percentuais. Visualização na tela, PDF e planilha (CSV).</p>
+      </a>
+    </div>
+
+    <p class="rodape-home">Acesso restrito. Os dados exibidos são protegidos pela LGPD — consulte apenas o necessário.</p>
+  </main>
+
+  <script src="app.js"></script>
+  <script>App.topo('');</script>
 </body>
 </html>

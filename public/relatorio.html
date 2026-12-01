@@ -3,55 +3,508 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>GHosp - Relatório de Atendimentos</title>
+  <title>Relatório de Atendimentos - GHosp</title>
+  <link rel="icon" href="logo.png">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <div class="container">
-    <h1>Relatório de Atendimentos</h1>
+  <header id="topbar"></header>
 
-    <form id="relatorioForm">
-      <div class="form-group">
-        <label for="dataInicio">Data Inicial:</label>
-        <input type="date" id="dataInicio" name="dataInicio" required>
-      </div>
-      <div class="form-group">
-        <label for="dataFim">Data Final:</label>
-        <input type="date" id="dataFim" name="dataFim" required>
-      </div>
-      <button type="submit" class="btn-gerar">Gerar PDF</button>
-    </form>
-  </div>
+  <main class="pagina">
+    <h1>Relatório de atendimentos</h1>
 
+    <div class="rel-layout">
+      <!-- ============================ filtros ============================ -->
+      <form class="card rel-filtros" id="relatorioForm" autocomplete="off">
+        <div class="rolagem">
+          <section class="filtro-sec">
+            <h3>Período</h3>
+            <div class="datas">
+              <div><label for="dataInicio">De</label><input type="date" id="dataInicio" required></div>
+              <div><label for="dataFim">Até</label><input type="date" id="dataFim" required></div>
+            </div>
+            <div class="atalhos">
+              <button type="button" class="chip sm" data-periodo="hoje">Hoje</button>
+              <button type="button" class="chip sm" data-periodo="ontem">Ontem</button>
+              <button type="button" class="chip sm" data-periodo="semana">7 dias</button>
+              <button type="button" class="chip sm" data-periodo="mes">Mês atual</button>
+              <button type="button" class="chip sm" data-periodo="mesAnterior">Mês anterior</button>
+              <button type="button" class="chip sm" data-periodo="ano">Ano atual</button>
+            </div>
+          </section>
+
+          <section class="filtro-sec">
+            <h3>Médicos <span class="cont" id="contMedicos"></span></h3>
+            <div class="segmentado" id="papelMedico" role="radiogroup" aria-label="Papel do médico no atendimento">
+              <button type="button" data-papel="responsavel" class="ativo" title="Médico responsável pelo atendimento">Responsável</button>
+              <button type="button" data-papel="solicitante" title="Médico solicitante da internação/atendimento">Solicitante</button>
+              <button type="button" data-papel="qualquer" title="Responsável ou solicitante">Qualquer</button>
+            </div>
+            <div class="selecionados" id="selMedicos"></div>
+            <input type="search" class="filtro-busca" id="buscaMedicos" placeholder="Buscar médico por nome ou CRM...">
+            <div class="lista-check" id="medicos"><div class="nenhum">Carregando...</div></div>
+            <div class="lista-check-acoes">
+              <label class="check-linha" style="margin:0;font-size:12.5px">
+                <input type="checkbox" id="ocultarInativos" checked> Ocultar inativos
+              </label>
+              <button type="button" class="link-btn" data-limpar="medicos">Limpar</button>
+            </div>
+            <p class="nota" style="margin-top:4px">Nenhum selecionado = todos os médicos.</p>
+          </section>
+
+          <section class="filtro-sec">
+            <h3>Tipos de atendimento <span class="cont" id="contTipos"></span></h3>
+            <div class="lista-check" id="tipos" style="max-height:170px"><div class="nenhum">Carregando...</div></div>
+            <div class="lista-check-acoes">
+              <button type="button" class="link-btn" data-marcar="tipos:padrao">Padrão</button>
+              <button type="button" class="link-btn" data-marcar="tipos:todos">Todos</button>
+            </div>
+          </section>
+
+          <section class="filtro-sec">
+            <h3>Convênios <span class="cont" id="contConvenios"></span></h3>
+            <div class="selecionados" id="selConvenios"></div>
+            <input type="search" class="filtro-busca" id="buscaConvenios" placeholder="Buscar convênio...">
+            <div class="lista-check" id="convenios" style="max-height:170px"><div class="nenhum">Carregando...</div></div>
+            <div class="lista-check-acoes">
+              <button type="button" class="link-btn" data-limpar="convenios">Limpar</button>
+              <span class="nota">Nenhum selecionado = todos.</span>
+            </div>
+          </section>
+
+          <section class="filtro-sec">
+            <h3>Caráter</h3>
+            <label class="check-linha">
+              <input type="checkbox" id="incluirEletivos"> Incluir atendimentos eletivos
+            </label>
+            <p class="nota" style="margin-top:6px">Por padrão entram apenas urgência e acidentes. Atendimentos inativos/cancelados nunca entram.</p>
+          </section>
+        </div>
+
+        <div class="barra-acoes">
+          <button type="submit" class="btn btn-primario">Gerar relatório</button>
+          <button type="button" class="btn btn-secundario" id="btnLimpar" title="Voltar aos filtros padrão">Limpar</button>
+        </div>
+      </form>
+
+      <!-- =========================== resultado =========================== -->
+      <div id="resultado">
+        <div class="card"><div class="vazio"><strong>Defina os filtros e clique em “Gerar relatório”</strong>
+          O resultado aparece aqui, com totais por médico, convênio, tipo e caráter. Também é possível baixar em PDF ou planilha.</div></div>
+      </div>
+    </div>
+  </main>
+
+  <script src="app.js"></script>
   <script>
-    document.getElementById('relatorioForm').addEventListener('submit', async function (e) {
-      e.preventDefault();
+    App.topo('relatorio');
 
-      const dataInicio = document.getElementById('dataInicio').value;
-      const dataFim = document.getElementById('dataFim').value;
+    const $ = (id) => document.getElementById(id);
+    const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const norm = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+    const LIMITE_TELA = 300;
 
-      if (!dataInicio || !dataFim) {
-        alert('Preencha ambas as datas.');
-        return;
-      }
+    /* ----------------------------- estado ----------------------------- */
+    const cad = { medicos: [], convenios: [], tipos: [] };
+    const sel = { medicos: new Set(), convenios: new Set(), tipos: new Set() };
+    let papel = 'responsavel';
 
+    /* ----------------------------- período ---------------------------- */
+    function definirPeriodo(tipo) {
+      const hoje = new Date();
+      let ini = new Date(hoje), fim = new Date(hoje);
+      if (tipo === 'ontem') { ini.setDate(hoje.getDate() - 1); fim = new Date(ini); }
+      if (tipo === 'semana') ini.setDate(hoje.getDate() - 6);
+      if (tipo === 'mes') ini = new Date(hoje.getFullYear(), hoje.getMonth(), 1);
+      if (tipo === 'mesAnterior') { ini = new Date(hoje.getFullYear(), hoje.getMonth() - 1, 1); fim = new Date(hoje.getFullYear(), hoje.getMonth(), 0); }
+      if (tipo === 'ano') ini = new Date(hoje.getFullYear(), 0, 1);
+      $('dataInicio').value = iso(ini);
+      $('dataFim').value = iso(fim);
+      marcarAtalho(tipo);
+    }
+    function marcarAtalho(tipo) {
+      document.querySelectorAll('[data-periodo]').forEach((b) => b.classList.toggle('ativo', b.dataset.periodo === tipo));
+    }
+    document.querySelectorAll('[data-periodo]').forEach((b) => b.addEventListener('click', () => definirPeriodo(b.dataset.periodo)));
+    ['dataInicio', 'dataFim'].forEach((id) => $(id).addEventListener('input', () => marcarAtalho(null)));
+
+    /* ------------------------- papel do médico ------------------------ */
+    function definirPapel(p) {
+      papel = ['responsavel', 'solicitante', 'qualquer'].includes(p) ? p : 'responsavel';
+      $('papelMedico').querySelectorAll('button').forEach((b) => {
+        b.classList.toggle('ativo', b.dataset.papel === papel);
+        b.setAttribute('aria-checked', b.dataset.papel === papel);
+      });
+      renderMedicos();
+    }
+    $('papelMedico').querySelectorAll('button').forEach((b) => b.addEventListener('click', () => definirPapel(b.dataset.papel)));
+
+    /* ------------------------- listas de filtro ----------------------- */
+    function qtdMedico(m) {
+      if (papel === 'responsavel') return m.qtd_responsavel;
+      if (papel === 'solicitante') return m.qtd_solicitante;
+      return m.qtd_responsavel + m.qtd_solicitante;
+    }
+
+    function renderMedicos() {
+      const termo = norm($('buscaMedicos').value).trim();
+      const ocultar = $('ocultarInativos').checked;
+      // Mostra só quem tem atendimentos no papel escolhido (os já marcados sempre aparecem)
+      const lista = cad.medicos.filter((m) =>
+        (sel.medicos.has(m.id) || (qtdMedico(m) > 0 && (!ocultar || !m.inativo))) &&
+        (!termo || norm(`${m.nome} ${m.registro || ''}`).includes(termo)));
+      $('medicos').innerHTML = lista.map((m) => {
+        const q = qtdMedico(m);
+        return `<label class="${m.inativo ? 'desativado' : ''}">
+          <input type="checkbox" value="${m.id}" ${sel.medicos.has(m.id) ? 'checked' : ''}>
+          <span class="txt">${App.destacar(App.esc(m.nome), $('buscaMedicos').value)}${m.inativo ? ' (inativo)' : ''}
+            <span class="sub">${[m.registro, `${App.numero(q)} atend.`, m.ultimo_atendimento ? `último ${App.data(m.ultimo_atendimento)}` : ''].filter(Boolean).map(App.esc).join(' · ')}</span>
+          </span></label>`;
+      }).join('') || '<div class="nenhum">Nenhum médico encontrado.</div>';
+      renderSelecionados('medicos');
+    }
+
+    function renderConvenios() {
+      const termo = norm($('buscaConvenios').value).trim();
+      const lista = cad.convenios.filter((c) => !termo || norm(c.descricao).includes(termo));
+      $('convenios').innerHTML = lista.map((c) => `
+        <label class="${c.desativado ? 'desativado' : ''}"><input type="checkbox" value="${c.convenio}" ${sel.convenios.has(c.convenio) ? 'checked' : ''}>
+          <span class="txt">${App.esc(c.descricao || c.convenio)}${c.desativado ? ' (desativado)' : ''}</span></label>`).join('')
+        || '<div class="nenhum">Nenhum convênio encontrado.</div>';
+      renderSelecionados('convenios');
+    }
+
+    function renderTipos() {
+      $('tipos').innerHTML = cad.tipos.map((t) => `
+        <label><input type="checkbox" value="${t.tipo_pac}" ${sel.tipos.has(t.tipo_pac) ? 'checked' : ''}>
+          <span class="txt">${App.esc(t.descricao)}</span></label>`).join('');
+      $('contTipos').textContent = `${sel.tipos.size} de ${cad.tipos.length}`;
+    }
+
+    const nomeItem = {
+      medicos: (id) => (cad.medicos.find((m) => m.id === id) || {}).nome || `#${id}`,
+      convenios: (id) => (cad.convenios.find((c) => c.convenio === id) || {}).descricao || `#${id}`,
+    };
+    function renderSelecionados(lista) {
+      const alvo = lista === 'medicos' ? 'selMedicos' : 'selConvenios';
+      $(alvo).innerHTML = [...sel[lista]].map((id) =>
+        `<span class="tag" title="${App.esc(nomeItem[lista](id))}"><span>${App.esc(nomeItem[lista](id))}</span><button type="button" data-remover="${lista}:${id}" aria-label="Remover">×</button></span>`).join('');
+      const cont = lista === 'medicos' ? 'contMedicos' : 'contConvenios';
+      $(cont).textContent = sel[lista].size ? `${sel[lista].size} selecionado(s)` : 'todos';
+    }
+
+    // Marcar/desmarcar itens (delegação de eventos)
+    ['medicos', 'convenios', 'tipos'].forEach((lista) => {
+      $(lista).addEventListener('change', (e) => {
+        if (e.target.type !== 'checkbox') return;
+        const id = Number(e.target.value);
+        if (e.target.checked) sel[lista].add(id); else sel[lista].delete(id);
+        if (lista === 'tipos') renderTipos(); else renderSelecionados(lista);
+      });
+    });
+    document.addEventListener('click', (e) => {
+      const r = e.target.closest('[data-remover]');
+      if (!r) return;
+      const [lista, id] = r.dataset.remover.split(':');
+      sel[lista].delete(Number(id));
+      lista === 'medicos' ? renderMedicos() : renderConvenios();
+    });
+    document.querySelectorAll('[data-limpar]').forEach((b) => b.addEventListener('click', () => {
+      sel[b.dataset.limpar].clear();
+      b.dataset.limpar === 'medicos' ? renderMedicos() : renderConvenios();
+    }));
+    document.querySelectorAll('[data-marcar]').forEach((b) => b.addEventListener('click', () => {
+      const modo = b.dataset.marcar.split(':')[1];
+      sel.tipos = new Set(cad.tipos.filter((t) => modo === 'todos' || t.padrao).map((t) => t.tipo_pac));
+      renderTipos();
+    }));
+    $('buscaMedicos').addEventListener('input', renderMedicos);
+    $('ocultarInativos').addEventListener('change', renderMedicos);
+    $('buscaConvenios').addEventListener('input', renderConvenios);
+
+    function filtrosPadrao() {
+      definirPeriodo('mes');
+      sel.medicos.clear();
+      sel.convenios.clear();
+      sel.tipos = new Set(cad.tipos.filter((t) => t.padrao).map((t) => t.tipo_pac));
+      $('incluirEletivos').checked = false;
+      $('buscaMedicos').value = '';
+      $('buscaConvenios').value = '';
+      definirPapel('responsavel');
+      renderConvenios();
+      renderTipos();
+    }
+    $('btnLimpar').addEventListener('click', filtrosPadrao);
+
+    async function carregarFiltros() {
       try {
-        const url = `/api/relatorio-atendimentos/pdf?dataInicio=${dataInicio}&dataFim=${dataFim}`;
-        const response = await fetch(url);
-
-        if (!response.ok) {
-          throw new Error('Erro ao gerar PDF.');
-        }
-
-        const blob = await response.blob();
-        const link = document.createElement('a');
-        link.href = window.URL.createObjectURL(blob);
-        link.download = `relatorio_atendimentos_${dataInicio}_a_${dataFim}.pdf`;
-        link.click();
+        const [t, c, m] = await Promise.all([App.api('/api/tipos-atendimento'), App.api('/api/convenios'), App.api('/api/medicos')]);
+        cad.tipos = t.dados;
+        cad.convenios = c.dados;
+        cad.medicos = m.dados;
       } catch (err) {
-        console.error(err);
-        alert('Falha ao gerar o relatório.');
+        App.toast('Falha ao carregar filtros: ' + err.message, true);
       }
+    }
+
+    /* --------------------------- parâmetros --------------------------- */
+    function parametros() {
+      const dataInicio = $('dataInicio').value;
+      const dataFim = $('dataFim').value;
+      if (!dataInicio || !dataFim) throw new Error('Preencha as datas inicial e final.');
+      if (dataFim < dataInicio) throw new Error('A data final deve ser maior ou igual à inicial.');
+      if (!sel.tipos.size) throw new Error('Selecione ao menos um tipo de atendimento.');
+      const p = new URLSearchParams({ dataInicio, dataFim, tipos: [...sel.tipos].join(',') });
+      if (sel.convenios.size) p.set('convenios', [...sel.convenios].join(','));
+      if (sel.medicos.size) {
+        p.set('medicos', [...sel.medicos].join(','));
+        p.set('papelMedico', papel);
+      }
+      if ($('incluirEletivos').checked) p.set('incluirEletivos', '1');
+      return p;
+    }
+
+    // Restaura filtros a partir da URL (links salvos/compartilhados)
+    function aplicarUrl() {
+      const q = new URLSearchParams(location.search);
+      const ids = (k) => (q.get(k) || '').split(',').map(Number).filter((n) => Number.isInteger(n) && n > 0);
+      if (q.get('dataInicio')) { $('dataInicio').value = q.get('dataInicio'); marcarAtalho(null); }
+      if (q.get('dataFim')) $('dataFim').value = q.get('dataFim');
+      if (q.has('tipos')) sel.tipos = new Set(ids('tipos'));
+      sel.convenios = new Set(ids('convenios'));
+      sel.medicos = new Set(ids('medicos'));
+      $('incluirEletivos').checked = q.get('incluirEletivos') === '1';
+      definirPapel(q.get('papelMedico'));
+      renderConvenios();
+      renderTipos();
+      return !!(q.get('dataInicio') && q.get('dataFim'));
+    }
+
+    /* ---------------------------- consulta ---------------------------- */
+    let ultimo = null; // { dados, params }
+
+    $('relatorioForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      let p;
+      try { p = parametros(); } catch (err) { return App.toast(err.message, true); }
+      history.replaceState(null, '', `${location.pathname}?${p}`);
+      const el = $('resultado');
+      App.carregando(el, 'Consultando atendimentos...');
+      try {
+        const { dados } = await App.api(`/api/relatorio-atendimentos?${p}`);
+        ultimo = { dados, params: p };
+        renderResultado();
+      } catch (err) {
+        el.innerHTML = '<div class="card"></div>';
+        App.vazio(el.firstChild, 'Não foi possível gerar o relatório', err.message);
+      }
+    });
+
+    function exportar(formato, botao) {
+      if (!ultimo) return;
+      const nome = `relatorio_atendimentos.${formato}`;
+      App.baixar(`/api/relatorio-atendimentos/${formato}?${ultimo.params}`, nome, botao);
+    }
+
+    /* ---------------------------- resultado --------------------------- */
+    const COLUNAS = [
+      { k: 'entrada', t: 'Entrada', v: (a) => `${a.data_intern} ${a.int_hora || ''}` },
+      { k: 'nro', t: 'Nº', v: (a) => Number(a.nro_intern), num: true },
+      { k: 'paciente', t: 'Paciente', v: (a) => norm(a.nome_paciente) },
+      { k: 'tipo', t: 'Tipo', v: (a) => norm(a.tipo_atendimento) },
+      { k: 'convenio', t: 'Convênio', v: (a) => norm(a.convenio_nome) },
+      { k: 'clinica', t: 'Clínica', v: (a) => norm(a.clinica_nome) },
+      { k: 'carater', t: 'Caráter', v: (a) => norm(a.carater) },
+      { k: 'medico', t: 'Médico responsável', v: (a) => norm(a.medico_responsavel) },
+      { k: 'cid', t: 'CID', v: (a) => a.cid_definitivo || a.cid_provisorio || '' },
+      { k: 'alta', t: 'Alta', v: (a) => (a.data_alta ? `${a.data_alta} ${a.alta_hora || ''}` : '9999') },
+    ];
+    const RESUMOS = [
+      { campo: 'medico_responsavel', chave: 'porMedico', titulo: 'Por médico responsável', rotulo: 'Médico' },
+      { campo: 'convenio_nome', chave: 'porConvenio', titulo: 'Por convênio', rotulo: 'Convênio' },
+      { campo: 'tipo_atendimento', chave: 'porTipo', titulo: 'Por tipo de atendimento', rotulo: 'Tipo' },
+      { campo: 'carater', chave: 'porCarater', titulo: 'Por caráter', rotulo: 'Caráter' },
+    ];
+    const TOP = 8;
+
+    const vis = { busca: '', destaque: null, ordem: { k: 'entrada', dir: 1 }, mostrados: LIMITE_TELA, expandidos: new Set() };
+
+    function filtrosAtivosHtml(f) {
+      const d = f.descricao || {};
+      const papelTxt = { responsavel: 'responsável', solicitante: 'solicitante', qualquer: 'resp. ou solicitante' }[f.papelMedico];
+      const tags = [`${App.data(f.dataInicio)} a ${App.data(f.dataFim)}`];
+      if (d.medicos && d.medicos.length) tags.push(d.medicos.length <= 2 ? `Médico (${papelTxt}): ${d.medicos.join(', ')}` : `${d.medicos.length} médicos (${papelTxt})`);
+      if (d.convenios && d.convenios.length) tags.push(d.convenios.length <= 2 ? d.convenios.join(', ') : `${d.convenios.length} convênios`);
+      tags.push(`${f.tipos.length} tipo(s)`);
+      if (f.incluirEletivos) tags.push('com eletivos');
+      return tags.map((t) => `<span class="badge marca">${App.esc(t)}</span>`).join('');
+    }
+
+    function barras(r, resumo) {
+      const lista = resumo[r.chave] || [];
+      const max = Math.max(1, ...lista.map((l) => l.qtd));
+      const todos = vis.expandidos.has(r.chave);
+      const mostrar = todos ? lista : lista.slice(0, TOP);
+      return `<section class="card">
+        <div class="card-cab"><h2>${r.titulo}</h2><span class="nota">${lista.length}</span></div>
+        <div class="card-corpo">
+          ${mostrar.map((l) => {
+            const ativo = vis.destaque && vis.destaque.campo === r.campo && vis.destaque.valor === l.nome;
+            return `<div class="barra-item clicavel ${ativo ? 'ativo' : ''}" data-campo="${r.campo}" data-valor="${App.esc(l.nome)}" title="Clique para filtrar a tabela">
+              <span>${App.esc(l.nome)}</span><span class="qtd">${App.numero(l.qtd)} · ${l.percentual.toFixed(1).replace('.', ',')}%</span>
+              <div class="trilho"><span style="width:${(l.qtd / max) * 100}%"></span></div>
+            </div>`;
+          }).join('') || '<p class="nota">Sem dados.</p>'}
+          ${lista.length > TOP ? `<button type="button" class="link-btn" data-expandir="${r.chave}">${todos ? 'Mostrar menos' : `Ver todos (${lista.length})`}</button>` : ''}
+        </div></section>`;
+    }
+
+    function itensVisiveis() {
+      const { itens } = ultimo.dados;
+      const termo = norm(vis.busca).trim();
+      const col = COLUNAS.find((c) => c.k === vis.ordem.k);
+      return itens
+        .filter((a) => !vis.destaque || (a[vis.destaque.campo] || 'Não informado') === vis.destaque.valor)
+        .filter((a) => !termo || norm([a.nro_intern, a.nome_paciente, a.medico_responsavel, a.medico_solicitante,
+          a.convenio_nome, a.clinica_nome, a.cid_definitivo, a.cid_provisorio, a.cid_definitivo_desc].join(' ')).includes(termo))
+        .map((a) => [col.v(a), a])
+        .sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0) * vis.ordem.dir || x[1].nro_intern - y[1].nro_intern)
+        .map((x) => x[1]);
+    }
+
+    function linhaHtml(a) {
+      return `<tr>
+        <td class="nowrap">${App.dataEHora(a.data_intern, a.int_hora)}</td>
+        <td><a href="atendimento.html?id=${a.nro_intern}" target="_blank" rel="noopener">${a.nro_intern}</a></td>
+        <td>${App.esc(a.nome_paciente)}</td>
+        <td>${App.esc(a.tipo_atendimento || '')}</td>
+        <td>${App.esc(a.convenio_nome || '')}</td>
+        <td>${App.esc(a.clinica_nome || '')}</td>
+        <td>${App.esc(a.carater || '')}</td>
+        <td>${App.esc(a.medico_responsavel || '—')}${a.medico_responsavel_registro ? `<span class="sub">${App.esc(a.medico_responsavel_registro)}</span>` : ''}
+          ${a.medico_solicitante && a.medico_solicitante !== a.medico_responsavel ? `<span class="sub">Solic.: ${App.esc(a.medico_solicitante)}</span>` : ''}</td>
+        <td title="${App.esc(a.cid_definitivo_desc || '')}">${App.esc(a.cid_definitivo || a.cid_provisorio || '')}</td>
+        <td class="nowrap">${a.data_alta ? App.dataEHora(a.data_alta, a.alta_hora) : '<span class="badge aviso">Em aberto</span>'}</td>
+      </tr>`;
+    }
+
+    function renderTabela() {
+      const lista = itensVisiveis();
+      const n = Math.min(vis.mostrados, lista.length);
+      $('corpoTabela').innerHTML = lista.slice(0, n).map(linhaHtml).join('')
+        || `<tr><td colspan="${COLUNAS.length}"><div class="vazio" style="padding:24px"><strong>Nenhum atendimento com esse filtro</strong></div></td></tr>`;
+      const total = ultimo.dados.itens.length;
+      $('contTabela').textContent = lista.length === total
+        ? `Exibindo ${App.numero(n)} de ${App.numero(total)}`
+        : `Exibindo ${App.numero(n)} de ${App.numero(lista.length)} (filtrado de ${App.numero(total)})`;
+      $('maisLinhas').innerHTML = n < lista.length
+        ? `<button type="button" class="btn btn-secundario btn-sm" id="btnMais">Mostrar mais ${LIMITE_TELA}</button> <span class="nota">ou baixe o PDF/planilha com todos</span>` : '';
+      const d = vis.destaque;
+      $('filtroDestaque').innerHTML = d
+        ? `<span class="tag"><span>${App.esc(RESUMOS.find((r) => r.campo === d.campo).rotulo)}: ${App.esc(d.valor)}</span><button type="button" id="tirarDestaque" aria-label="Remover filtro">×</button></span>` : '';
+      document.querySelectorAll('th[data-ordem]').forEach((th) => {
+        th.classList.toggle('asc', th.dataset.ordem === vis.ordem.k && vis.ordem.dir === 1);
+        th.classList.toggle('desc', th.dataset.ordem === vis.ordem.k && vis.ordem.dir === -1);
+      });
+    }
+
+    function renderResumos() {
+      $('resumos').innerHTML = RESUMOS.map((r) => barras(r, ultimo.dados.resumo)).join('');
+    }
+
+    function renderResultado() {
+      const el = $('resultado');
+      const { resumo, itens, filtros } = ultimo.dados;
+      vis.busca = '';
+      vis.destaque = null;
+      vis.mostrados = LIMITE_TELA;
+      vis.expandidos.clear();
+
+      const barra = `<div class="rel-barra">
+          <div class="filtros-ativos">${filtrosAtivosHtml(filtros)}</div>
+          <div class="acoes">
+            <button type="button" class="btn btn-secundario btn-sm" id="btnPdf">Baixar PDF</button>
+            <button type="button" class="btn btn-secundario btn-sm" id="btnCsv">Baixar planilha</button>
+          </div>
+        </div>`;
+
+      if (!itens.length) {
+        el.innerHTML = `${barra}<div class="card"><div class="vazio"><strong>Nenhum atendimento encontrado</strong>Ajuste o período ou os filtros.</div></div>`;
+      } else {
+        const pct = (v) => `${((v / resumo.total) * 100).toFixed(1).replace('.', ',')}%`;
+        el.innerHTML = `${barra}
+          <div class="kpis">
+            <div class="card kpi"><div class="rot">Atendimentos</div><div class="val">${App.numero(resumo.total)}</div>
+              <div class="det">em ${App.numero(resumo.dias)} dia(s)</div></div>
+            <div class="card kpi"><div class="rot">Pacientes distintos</div><div class="val">${App.numero(resumo.pacientesDistintos)}</div>
+              <div class="det">${(resumo.total / Math.max(1, resumo.pacientesDistintos)).toFixed(2).replace('.', ',')} atend. por paciente</div></div>
+            <div class="card kpi"><div class="rot">Média por dia</div><div class="val">${resumo.mediaDia.toFixed(1).replace('.', ',')}</div>
+              <div class="det">atendimentos/dia</div></div>
+            <div class="card kpi"><div class="rot">Em aberto</div><div class="val">${App.numero(resumo.emAberto)}</div>
+              <div class="det">${pct(resumo.emAberto)} sem alta registrada</div></div>
+          </div>
+          <div class="resumo-grade" id="resumos"></div>
+          <section class="card">
+            <div class="card-cab"><h2>Atendimentos</h2><span class="nota" id="contTabela"></span></div>
+            <div class="tabela-barra">
+              <input type="search" id="buscaTabela" placeholder="Filtrar por paciente, nº, médico, convênio ou CID...">
+              <span id="filtroDestaque"></span>
+            </div>
+            <div style="overflow:auto">
+              <table class="tabela tabela-compacta">
+                <thead><tr>${COLUNAS.map((c) => `<th class="ordenavel" data-ordem="${c.k}">${c.t}</th>`).join('')}</tr></thead>
+                <tbody id="corpoTabela"></tbody>
+              </table>
+            </div>
+            <div class="card-corpo" id="maisLinhas" style="text-align:center"></div>
+          </section>`;
+        renderResumos();
+        renderTabela();
+      }
+    }
+
+    // Eventos da área de resultado (registrados uma única vez, por delegação)
+    $('resultado').addEventListener('input', (e) => {
+      if (e.target.id !== 'buscaTabela') return;
+      vis.busca = e.target.value;
+      vis.mostrados = LIMITE_TELA;
+      renderTabela();
+    });
+    $('resultado').addEventListener('click', (e) => {
+      const t = e.target;
+      if (t.id === 'btnPdf') return exportar('pdf', t);
+      if (t.id === 'btnCsv') return exportar('csv', t);
+      if (t.id === 'btnMais') { vis.mostrados += LIMITE_TELA; return renderTabela(); }
+      if (t.id === 'tirarDestaque') { vis.destaque = null; renderResumos(); return renderTabela(); }
+
+      const th = t.closest('th[data-ordem]');
+      if (th) {
+        vis.ordem = { k: th.dataset.ordem, dir: vis.ordem.k === th.dataset.ordem ? -vis.ordem.dir : 1 };
+        return renderTabela();
+      }
+      const exp = t.closest('[data-expandir]');
+      if (exp) {
+        const k = exp.dataset.expandir;
+        vis.expandidos.has(k) ? vis.expandidos.delete(k) : vis.expandidos.add(k);
+        return renderResumos();
+      }
+      const item = t.closest('.barra-item.clicavel');
+      if (item) {
+        const novo = { campo: item.dataset.campo, valor: item.dataset.valor };
+        vis.destaque = vis.destaque && vis.destaque.campo === novo.campo && vis.destaque.valor === novo.valor ? null : novo;
+        vis.mostrados = LIMITE_TELA;
+        renderResumos();
+        renderTabela();
+      }
+    });
+
+    /* ------------------------------ início ---------------------------- */
+    // Link direto: relatorio.html?dataInicio=2024-01-01&dataFim=2024-01-31[&medicos=25,30] já exibe o resultado
+    definirPeriodo('mes');
+    carregarFiltros().then(() => {
+      sel.tipos = new Set(cad.tipos.filter((t) => t.padrao).map((t) => t.tipo_pac));
+      renderMedicos();
+      if (aplicarUrl()) $('relatorioForm').requestSubmit();
     });
   </script>
 </body>

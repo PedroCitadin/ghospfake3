@@ -1,13 +1,14 @@
 {
   "name": "ghospfake3",
-  "version": "1.0.0",
+  "version": "2.0.0",
+  "description": "Consulta (somente leitura) de prontuários do sistema hospitalar antigo",
   "bin": "server.js",
   "pkg": {
     "assets": [
       "public/**/*",
-      "config/database.js",
-      "services/pdfService.js",
-      "templates/**/*"
+      "config/*.js",
+      "services/*.js",
+      "sql/*.sql"
     ]
   },
   "scripts": {

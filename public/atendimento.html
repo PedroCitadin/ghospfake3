@@ -1,226 +1,498 @@
 <!DOCTYPE html>
 <html lang="pt-BR">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Consulta de Atendimentos</title>
-    <link rel="stylesheet" href="atendimento.css">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Atendimentos - GHosp</title>
+  <link rel="icon" href="logo.png">
+  <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-    <div class="container-atendimento">
-        <div class="header">
-            <h1>Consulta de Atendimentos</h1>
-            <button onclick="window.location.href='index.html'" class="btn-voltar">Voltar</button>
+  <header id="topbar"></header>
+
+  <main class="pagina">
+    <form class="card busca" id="formBusca" autocomplete="off">
+      <select id="tipoBusca" aria-label="Buscar por">
+        <option value="nome">Nome do paciente</option>
+        <option value="codigo">Nº do atendimento</option>
+        <option value="data">Data de entrada</option>
+        <option value="cpf">CPF do paciente</option>
+      </select>
+      <input type="text" id="valorBusca" aria-label="Valor da busca" autofocus>
+      <input type="text" id="valorFim" class="curto" aria-label="Data final (opcional)" placeholder="até DD/MM/AAAA" hidden>
+      <button type="submit" class="btn btn-primario">Buscar</button>
+      <div class="dica" id="dicaBusca"></div>
+    </form>
+
+    <div class="mestre-detalhe">
+      <section class="card painel-lista">
+        <div class="card-cab"><h2>Atendimentos</h2><span class="nota" id="contResultados"></span></div>
+        <div id="avisoLimite"></div>
+        <div class="rolagem" id="resultados">
+          <div class="vazio"><strong>Faça uma busca</strong>Os atendimentos encontrados aparecerão aqui.</div>
         </div>
+      </section>
 
-        <div class="content">
-            <div class="search-container">
-                <div class="search-box">
-                    <input type="text" id="searchInput" placeholder="Digite para buscar...">
-                    <select id="searchType">
-                        <option value="nome">Nome do Paciente</option>
-                        <option value="data">Data do Atendimento</option>
-                        <option value="codigo">Código do Atendimento</option>
-                    </select>
-                    <button onclick="buscarAtendimentos()" class="btn-buscar">Buscar</button>
-                </div>
-            </div>
-
-            <div class="results-container">
-                <table class="results-table">
-                    <thead>
-                        <tr>
-                            <th>Código</th>
-                            <th>Paciente</th>
-                            <th>Data</th>
-                            <th>Alta</th>
-                        </tr>
-                    </thead>
-                    <tbody id="resultsBody">
-                    </tbody>
-                </table>
-            </div>
-
-            <div class="patient-details">
-                <h2>Detalhes do Atendimento</h2>
-                <div id="atendimento-detalhes">
-                    <p>Selecione um atendimento para ver os detalhes</p>
-                </div>
-                <div class="evolucoes-container">
-                    <h3>Evoluções</h3>
-                    <div id="evolucoes-lista"></div>
-                </div>
-                <div class="actions">
-                    <button id="btn-exportar-pdf" class="btn-exportar" style="display: none;">
-                        Exportar PDF
-                    </button>
-                </div>
-            </div>
-        </div>
+      <section class="card" id="detalhe">
+        <div class="vazio"><strong>Nenhum atendimento selecionado</strong>Selecione um atendimento para ver o prontuário completo.</div>
+      </section>
     </div>
+  </main>
 
-    <script>
-        // Função para aplicar máscara de data
-        function aplicarMascaraData(input) {
-            let value = input.value.replace(/\D/g, '');
-            if (value.length > 0) {
-                if (value.length <= 2) {
-                    input.value = value;
-                } else if (value.length <= 4) {
-                    input.value = value.substring(0, 2) + '/' + value.substring(2);
-                } else {
-                    input.value = value.substring(0, 2) + '/' + value.substring(2, 4) + '/' + value.substring(4, 8);
-                }
-            }
+  <script src="app.js"></script>
+  <script>
+    App.topo('atendimentos');
+
+    const DICAS = {
+      nome: { ph: 'Ex.: joao silva', dica: 'Partes do nome em qualquer ordem, com ou sem acento.' },
+      codigo: { ph: 'Número do atendimento', dica: 'Número do atendimento/internação (nro_intern).' },
+      data: { ph: 'DD/MM/AAAA', dica: 'Data de entrada. Para um período, preencha também a data final.' },
+      cpf: { ph: '000.000.000-00', dica: 'Todos os atendimentos do paciente com este CPF.' },
+    };
+
+    const tipoEl = document.getElementById('tipoBusca');
+    const valorEl = document.getElementById('valorBusca');
+    const fimEl = document.getElementById('valorFim');
+    const resultadosEl = document.getElementById('resultados');
+    const detalheEl = document.getElementById('detalhe');
+    let selecionado = null;
+    let prontuario = null;
+
+    function atualizarDica() {
+      const d = DICAS[tipoEl.value];
+      valorEl.placeholder = d.ph;
+      document.getElementById('dicaBusca').textContent = d.dica;
+      fimEl.hidden = tipoEl.value !== 'data';
+    }
+    tipoEl.addEventListener('change', () => { valorEl.value = ''; fimEl.value = ''; atualizarDica(); valorEl.focus(); });
+    App.configurarMascara(valorEl, () => tipoEl.value, { data: 'data', cpf: 'cpf', codigo: 10 });
+    App.configurarMascara(fimEl, () => 'data', { data: 'data' });
+    atualizarDica();
+
+    document.getElementById('formBusca').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const valor = valorEl.value.trim();
+      if (!valor) return App.toast('Digite um valor para a busca.', true);
+      buscar(tipoEl.value, valor, tipoEl.value === 'data' ? fimEl.value.trim() : '');
+    });
+
+    async function buscar(tipo, valor, valorFim) {
+      App.carregando(resultadosEl, 'Buscando atendimentos...');
+      document.getElementById('avisoLimite').innerHTML = '';
+      document.getElementById('contResultados').textContent = '';
+      try {
+        const qs = new URLSearchParams({ tipo, valor });
+        if (valorFim) qs.set('valorFim', valorFim);
+        const { dados, limitado } = await App.api(`/api/atendimentos?${qs}`);
+        renderLista(dados, limitado);
+        if (dados.length === 1 && dados[0].nro_intern !== selecionado) selecionar(dados[0].nro_intern);
+      } catch (err) {
+        App.vazio(resultadosEl, 'Não foi possível buscar', err.message);
+      }
+    }
+
+    function badgeSituacao(s) {
+      const cls = s === 'Em aberto' ? 'aviso' : s === 'Inativo' ? 'perigo' : 'ok';
+      return `<span class="badge ${cls}">${App.esc(s)}</span>`;
+    }
+
+    function renderLista(lista, limitado) {
+      document.getElementById('contResultados').textContent = `${lista.length}${limitado ? '+' : ''} atendimento(s)`;
+      document.getElementById('avisoLimite').innerHTML = limitado
+        ? '<div class="aviso-lista">Muitos resultados: exibindo os 500 mais recentes. Refine a busca.</div>' : '';
+      if (!lista.length) return App.vazio(resultadosEl, 'Nenhum atendimento encontrado', 'Confira o valor digitado ou tente outro tipo de busca.');
+
+      resultadosEl.innerHTML = `
+        <table class="tabela clicavel">
+          <thead><tr><th>Nº</th><th>Paciente</th><th>Entrada</th><th>Situação</th></tr></thead>
+          <tbody>${lista.map((a) => `
+            <tr data-id="${a.nro_intern}" class="${a.nro_intern === selecionado ? 'selecionado' : ''}">
+              <td class="nowrap">${a.nro_intern}</td>
+              <td>${App.esc(a.nome_paciente)}
+                <span class="sub">${App.esc([a.tipo_atendimento, a.convenio_nome].filter(Boolean).join(' · '))}</span></td>
+              <td class="nowrap">${App.data(a.data_intern)}<span class="sub">${App.hora(a.int_hora)}</span></td>
+              <td>${badgeSituacao(a.situacao)}<span class="sub">${a.data_alta ? App.data(a.data_alta) : ''}</span></td>
+            </tr>`).join('')}
+          </tbody>
+        </table>`;
+      resultadosEl.querySelectorAll('tr[data-id]').forEach((tr) => {
+        tr.addEventListener('click', () => selecionar(Number(tr.dataset.id)));
+      });
+    }
+
+    async function selecionar(id) {
+      selecionado = id;
+      App.definirParametro('id', id);
+      resultadosEl.querySelectorAll('tr[data-id]').forEach((tr) => tr.classList.toggle('selecionado', Number(tr.dataset.id) === id));
+      App.carregando(detalheEl, 'Carregando prontuário...');
+      try {
+        const { dados } = await App.api(`/api/atendimentos/${id}/prontuario`);
+        prontuario = dados;
+        renderDetalhe();
+      } catch (err) {
+        App.vazio(detalheEl, 'Não foi possível carregar o atendimento', err.message);
+      }
+    }
+
+    /* ============================ Detalhe ============================ */
+
+    const ABAS = [
+      ['resumo', 'Resumo', () => null],
+      ['evolucoes', 'Evoluções', (p) => agruparEvolucoes(p.evolucoes).length],
+      ['sinais', 'Sinais vitais', (p) => p.sinaisVitais.length + p.triagens.length],
+      ['prescricoes', 'Prescrições', (p) => p.prescricoes.length],
+      ['exames', 'Exames', (p) => p.exames.length + p.procedimentos.length],
+      ['alta', 'Alta e documentos', (p) => p.resumosAlta.length + p.receitasAlta.length + p.atestados.length],
+    ];
+    let abaAtual = ABAS.some(([id]) => id === App.parametro('aba')) ? App.parametro('aba') : 'resumo';
+
+    function renderDetalhe() {
+      const a = prontuario.atendimento;
+      detalheEl.innerHTML = `
+        <div class="cab-registro">
+          <div class="linha1">
+            <h2>${App.esc(a.nome_paciente)}</h2>
+            <div class="acoes">
+              <a class="btn btn-secundario btn-sm" href="paciente.html?id=${a.paciente}">Cadastro do paciente</a>
+              <button class="btn btn-primario btn-sm" id="btnPdf" type="button">Exportar PDF</button>
+            </div>
+          </div>
+          <div class="meta">
+            <span>Atendimento <strong>nº ${a.nro_intern}</strong></span>
+            <span>Entrada <strong>${App.dataEHora(a.data_intern, a.int_hora)}</strong></span>
+            <span>${a.data_alta ? `Alta <strong>${App.dataEHora(a.data_alta, a.alta_hora)}</strong>` : 'Sem alta registrada'}</span>
+            ${a.data_nasc ? `<span>Nasc. ${App.data(a.data_nasc)} (${App.esc(a.idade_no_atendimento || '')} no atendimento)</span>` : ''}
+          </div>
+          <div class="badges">
+            ${badgeSituacao(a.situacao)}
+            ${a.tipo_atendimento ? `<span class="badge marca">${App.esc(a.tipo_atendimento)}</span>` : ''}
+            ${a.carater ? `<span class="badge ${a.carater === 'URGENCIA' ? 'aviso' : ''}">${App.esc(a.carater)}</span>` : ''}
+            ${a.convenio_nome ? `<span class="badge">${App.esc(a.convenio_nome)}</span>` : ''}
+            ${a.dias_permanencia !== null ? `<span class="badge">${a.dias_permanencia} dia(s)</span>` : ''}
+            ${a.data_obito ? `<span class="badge perigo">Óbito ${App.data(a.data_obito)}</span>` : ''}
+          </div>
+        </div>
+        ${a.alergias ? `<div class="alerta"><strong>Alergias:</strong><span>${App.esc(a.alergias)}</span></div>` : ''}
+        <div class="abas" role="tablist">
+          ${ABAS.map(([id, nome, cont]) => {
+            const n = cont(prontuario);
+            return `<button type="button" role="tab" data-aba="${id}" class="${id === abaAtual ? 'ativa' : ''}">${nome}${n !== null ? `<span class="cont">${n}</span>` : ''}</button>`;
+          }).join('')}
+        </div>
+        <div class="painel-aba" id="painelAba"></div>`;
+
+      detalheEl.querySelector('#btnPdf').addEventListener('click', (e) =>
+        App.baixar(`/api/atendimentos/${a.nro_intern}/pdf`, `atendimento_${a.nro_intern}.pdf`, e.currentTarget));
+      detalheEl.querySelectorAll('[data-aba]').forEach((b) => b.addEventListener('click', () => mostrarAba(b.dataset.aba)));
+      mostrarAba(abaAtual);
+    }
+
+    function mostrarAba(id) {
+      abaAtual = id;
+      App.definirParametro('aba', id === 'resumo' ? '' : id);
+      detalheEl.querySelectorAll('[data-aba]').forEach((b) => b.classList.toggle('ativa', b.dataset.aba === id));
+      const painel = document.getElementById('painelAba');
+      ({ resumo: abaResumo, evolucoes: abaEvolucoes, sinais: abaSinais, prescricoes: abaPrescricoes, exames: abaExames, alta: abaAlta })[id](painel);
+    }
+
+    const C = (...args) => App.campo(...args);
+    const cidTxt = (cod, desc) => (cod ? `${cod}${desc ? ' — ' + desc : ''}` : '');
+    const vazioTxt = (t) => `<p class="nota">${App.esc(t)}</p>`;
+
+    /* ---------- Resumo ---------- */
+    function abaResumo(el) {
+      const a = prontuario.atendimento;
+      const p = prontuario;
+      el.innerHTML = `
+        <div class="subtitulo-sec">Atendimento</div>
+        <div class="campos">
+          ${C('Tipo', a.tipo_atendimento)}
+          ${C('Caráter', a.carater)}
+          ${C('Convênio', a.convenio_nome)}
+          ${C('Clínica', a.clinica_nome)}
+          ${C('Setor', a.setor_nome)}
+          ${C('Leito', [a.quarto, a.leito].filter(Boolean).join(' / '), { ocultarVazio: true })}
+          ${C('Médico responsável', [a.medico_responsavel, a.medico_responsavel_registro].filter(Boolean).join(' · '), { destaque: true })}
+          ${C('Médico solicitante', a.medico_solicitante)}
+          ${C('Entrada', App.dataEHora(a.data_intern, a.int_hora))}
+          ${C('Alta médica', App.dataEHora(a.data_alta_med, a.alta_med_hora), { ocultarVazio: true })}
+          ${C('Alta administrativa', App.dataEHora(a.data_alta, a.alta_hora))}
+          ${C('Motivo da alta', a.motivo_alta)}
+          ${C('Transferido para', a.local_transferencia, { ocultarVazio: true })}
+          ${C('Nº da guia', a.nro_guia, { ocultarVazio: true })}
+          ${C('Atendimento de origem', a.nro_intern_origem
+            ? `<a href="atendimento.html?id=${a.nro_intern_origem}">${a.nro_intern_origem}</a>` : '', { ocultarVazio: true, html: true })}
+        </div>
+
+        <div class="subtitulo-sec">Diagnósticos</div>
+        <div class="campos">
+          ${C('CID provisório', cidTxt(a.cid_provisorio, a.cid_provisorio_desc), { largo: true })}
+          ${C('CID definitivo', cidTxt(a.cid_definitivo, a.cid_definitivo_desc), { largo: true, destaque: true })}
+          ${C('CID secundário', cidTxt(a.cid_secundario, a.cid_secundario_desc), { largo: true, ocultarVazio: true })}
+          ${C('Diagnóstico (texto)', a.diagnostico, { largo: true, ocultarVazio: true })}
+        </div>
+        ${p.cids.length ? `
+          <table class="tabela tabela-compacta" style="margin-top:10px">
+            <thead><tr><th>Data</th><th>CID</th><th>Descrição</th><th>Profissional</th></tr></thead>
+            <tbody>${p.cids.map((c) => `<tr><td class="nowrap">${App.data(c.data)}</td><td>${App.esc(c.cid)}</td>
+              <td>${App.esc(c.descricao || '')}${c.obs ? `<span class="sub">${App.esc(c.obs)}</span>` : ''}</td><td>${App.esc(c.profissional || '')}</td></tr>`).join('')}</tbody>
+          </table>` : ''}
+
+        ${p.transferencias.length ? `
+          <div class="subtitulo-sec">Movimentação de leitos</div>
+          <table class="tabela tabela-compacta">
+            <thead><tr><th>Data</th><th>Origem</th><th>Destino</th><th>Motivo</th></tr></thead>
+            <tbody>${p.transferencias.map((t) => `<tr><td class="nowrap">${App.dataEHora(t.data, t.hora)}</td><td>${App.esc(t.origem)}</td>
+              <td>${App.esc(t.destino)}</td><td>${App.esc([t.motivo, t.obs].filter(Boolean).join(' — '))}</td></tr>`).join('')}</tbody>
+          </table>` : ''}
+
+        ${p.obito ? `
+          <div class="subtitulo-sec">Óbito</div>
+          <div class="campos">
+            ${C('Data/hora', App.dataEHora(p.obito.data, p.obito.hora))}
+            ${C('Declaração de óbito', p.obito.declaracao)}
+            ${C('Causa (CID)', cidTxt(p.obito.cid, p.obito.cid_desc), { largo: true })}
+          </div>` : ''}
+
+        ${a.obs ? `<div class="subtitulo-sec">Observações do atendimento</div><div class="registro"><div class="registro-corpo texto">${App.esc(a.obs)}</div></div>` : ''}`;
+    }
+
+    /* ---------- Evoluções ---------- */
+    function agruparEvolucoes(lista) {
+      const blocos = [];
+      lista.forEach((e) => {
+        const ult = blocos[blocos.length - 1];
+        if (e.tipo === 'ANAMNESE' && ult && ult.tipo === 'ANAMNESE' && ult.data_hora === e.data_hora && ult.profissional === e.profissional) {
+          ult.textos.push(e.evolucao);
+        } else {
+          blocos.push({ ...e, textos: [e.evolucao] });
         }
+      });
+      return blocos;
+    }
 
-        // Função para remover máscara de data
-        function removerMascaraData(data) {
-            return data.replace(/\//g, '');
-        }
+    const semAcento = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+    const filtroEvol = { categoria: '', texto: '', recentes: false };
 
-        // Função para validar data
-        function validarData(data) {
-            const partes = data.split('/');
-            if (partes.length !== 3) return false;
+    function abaEvolucoes(el) {
+      const blocos = agruparEvolucoes(prontuario.evolucoes).map((b) => {
+        const partes = b.textos.map(App.conteudoSeguro);
+        const tmp = document.createElement('div');
+        tmp.innerHTML = partes.map((x) => x.html).join(' ');
+        return { ...b, partes, busca: semAcento(tmp.textContent) };
+      });
+      if (!blocos.length) return (el.innerHTML = vazioTxt('Nenhuma evolução ou anamnese registrada.'));
 
-            const dia = parseInt(partes[0]);
-            const mes = parseInt(partes[1]);
-            const ano = parseInt(partes[2]);
+      const categorias = [...new Set(blocos.map((b) => (b.tipo === 'ANAMNESE' ? 'Anamnese' : b.categoria || 'Outros')))];
+      el.innerHTML = `
+        <div class="filtros-aba">
+          <button type="button" class="chip" data-cat="">Todas (${blocos.length})</button>
+          ${categorias.map((c) => `<button type="button" class="chip" data-cat="${App.esc(c)}">${App.esc(c)} (${blocos.filter((b) => (b.tipo === 'ANAMNESE' ? 'Anamnese' : b.categoria || 'Outros') === c).length})</button>`).join('')}
+          <input type="search" id="filtroTexto" placeholder="Procurar no texto das evoluções..." value="${App.esc(filtroEvol.texto)}">
+          <label class="check-linha"><input type="checkbox" id="ordemRecentes" ${filtroEvol.recentes ? 'checked' : ''}> Mais recentes primeiro</label>
+        </div>
+        <div class="nota" id="contEvol" style="margin-bottom:8px"></div>
+        <div id="listaEvol"></div>`;
 
-            if (dia < 1 || dia > 31) return false;
-            if (mes < 1 || mes > 12) return false;
-            if (ano < 1900 || ano > new Date().getFullYear()) return false;
-
-            return true;
-        }
-
-        // Event listener para mudança no tipo de busca
-        document.getElementById('searchType').addEventListener('change', function() {
-            const searchInput = document.getElementById('searchInput');
-            const searchType = this.value;
-
-            if (searchType === 'data') {
-                searchInput.placeholder = 'DD/MM/AAAA';
-                searchInput.addEventListener('input', function() {
-                    aplicarMascaraData(this);
-                });
-            } else {
-                searchInput.placeholder = 'Digite para buscar...';
-                searchInput.removeEventListener('input', aplicarMascaraData);
-            }
+      const desenhar = () => {
+        el.querySelectorAll('[data-cat]').forEach((b) => b.classList.toggle('ativo', b.dataset.cat === filtroEvol.categoria));
+        const termo = semAcento(filtroEvol.texto.trim());
+        let visiveis = blocos.filter((b) => {
+          const cat = b.tipo === 'ANAMNESE' ? 'Anamnese' : b.categoria || 'Outros';
+          return (!filtroEvol.categoria || cat === filtroEvol.categoria) && (!termo || b.busca.includes(termo));
         });
+        if (filtroEvol.recentes) visiveis = visiveis.slice().reverse();
+        el.querySelector('#contEvol').textContent = `${visiveis.length} de ${blocos.length} registro(s)`;
+        el.querySelector('#listaEvol').innerHTML = visiveis.map((b) => `
+          <article class="registro ${b.tipo === 'ANAMNESE' ? 'anamnese' : ''}">
+            <div class="registro-cab">
+              <span class="quando">${App.dataHora(b.data_hora)} · ${b.tipo === 'ANAMNESE' ? 'Anamnese' : App.esc(b.categoria || 'Evolução')}
+                ${b.reavaliacao ? '<span class="badge info">Reavaliação</span>' : ''}${b.retroativa ? ' <span class="badge aviso">Retroativa</span>' : ''}</span>
+              <span class="quem">${App.esc(b.profissional || 'Profissional não identificado')}${b.registro_profissional ? ` · ${App.esc(b.registro_profissional)}` : ''}</span>
+            </div>
+            ${b.partes.map((x) => `<div class="registro-corpo ${x.ehTexto ? 'texto' : ''}">${App.destacar(x.html, filtroEvol.texto)}</div>`).join('')}
+          </article>`).join('') || vazioTxt('Nenhum registro corresponde ao filtro.');
+      };
 
-        // Função para buscar atendimentos
-        async function buscarAtendimentos() {
-            const searchInput = document.getElementById('searchInput');
-            const searchType = document.getElementById('searchType').value;
-            const valor = searchInput.value.trim();
+      el.querySelectorAll('[data-cat]').forEach((b) => b.addEventListener('click', () => { filtroEvol.categoria = b.dataset.cat; desenhar(); }));
+      let t;
+      el.querySelector('#filtroTexto').addEventListener('input', (e) => {
+        clearTimeout(t);
+        t = setTimeout(() => { filtroEvol.texto = e.target.value; desenhar(); }, 200);
+      });
+      el.querySelector('#ordemRecentes').addEventListener('change', (e) => { filtroEvol.recentes = e.target.checked; desenhar(); });
+      desenhar();
+    }
 
-            if (!valor) {
-                alert('Por favor, digite um valor para busca');
-                return;
-            }
+    /* ---------- Sinais vitais e triagem ---------- */
+    function abaSinais(el) {
+      const { triagens, sinaisVitais } = prontuario;
+      if (!triagens.length && !sinaisVitais.length) return (el.innerHTML = vazioTxt('Nenhuma triagem ou aferição de sinais vitais registrada.'));
+      const pa = (max, min) => (max || min ? `${max || '-'} x ${min || '-'}` : '');
 
-            if (searchType === 'data' && !validarData(valor)) {
-                alert('Data inválida. Use o formato DD/MM/AAAA');
-                return;
-            }
+      el.innerHTML = `
+        ${triagens.length ? `<div class="subtitulo-sec">Triagem / classificação de risco</div>
+          ${triagens.map((t) => `
+            <article class="registro">
+              <div class="registro-cab"><span class="quando">${App.dataHora(t.hora_triagem)}</span>
+                <span class="quem">${App.esc(t.profissional || '')}${t.escala_manchester !== null ? ` · Classificação (escala) ${t.escala_manchester}` : ''}</span></div>
+              <div class="registro-corpo">
+                <div class="campos">
+                  ${C('Queixa', t.queixa, { largo: true })}
+                  ${C('PA (mmHg)', pa(t.pa_max, t.pa_min))}
+                  ${C('FC (bpm)', t.pulsacao)}
+                  ${C('FR (irpm)', t.freq_respiratoria)}
+                  ${C('Temperatura (°C)', App.numero(t.temperatura))}
+                  ${C('SatO2 (%)', App.numero(t.sat_so2))}
+                  ${C('Glicemia', t.glicemia)}
+                  ${C('Peso (kg)', App.numero(t.peso_kg), { ocultarVazio: true })}
+                  ${C('Altura (cm)', t.estatura_cm, { ocultarVazio: true })}
+                  ${C('IMC', App.numero(t.imc), { ocultarVazio: true })}
+                  ${C('Glasgow', t.glasgow, { ocultarVazio: true })}
+                  ${C('Fluxograma', t.fluxo_manchester, { ocultarVazio: true })}
+                  ${C('Gestante', t.gestante ? 'Sim' : '', { ocultarVazio: true })}
+                  ${C('Anotações de enfermagem', t.anotacoes_enfermagem, { largo: true, ocultarVazio: true })}
+                </div>
+              </div>
+            </article>`).join('')}` : ''}
 
-            try {
-                const response = await fetch(`/api/atendimentos?tipo=${searchType}&valor=${encodeURIComponent(valor)}`);
-                const atendimentos = await response.json();
+        ${sinaisVitais.length ? `<div class="subtitulo-sec">Sinais vitais (${sinaisVitais.length} aferições)</div>
+          <div style="overflow:auto">
+          <table class="tabela tabela-compacta">
+            <thead><tr><th>Data/hora</th><th>PA</th><th class="num">FC</th><th class="num">FR</th><th class="num">Tax</th>
+              <th class="num">SatO2</th><th class="num">Glic.</th><th class="num">Diurese</th><th>Outros / obs.</th><th>Profissional</th></tr></thead>
+            <tbody>${sinaisVitais.map((s) => `<tr>
+              <td class="nowrap">${App.dataHora(s.data_hora)}</td><td class="nowrap">${App.esc(pa(s.pa_max, s.pa_min))}</td>
+              <td class="num">${App.esc(s.freq_cardiaca || '')}</td><td class="num">${App.esc(s.freq_respiratoria || '')}</td>
+              <td class="num">${App.esc(s.temperatura || '')}</td><td class="num">${App.esc(s.sat_o2 || '')}</td>
+              <td class="num">${App.esc(s.glicemia || '')}</td><td class="num">${App.esc(s.diurese || '')}</td>
+              <td>${App.esc([s.glasgow !== null ? 'Glasgow ' + s.glasgow : '', s.outros, s.obs].filter(Boolean).join(' · '))}</td>
+              <td>${App.esc(s.profissional || '')}</td></tr>`).join('')}</tbody>
+          </table></div>` : ''}`;
+    }
 
-                const tbody = document.getElementById('resultsBody');
-                tbody.innerHTML = '';
+    /* ---------- Prescrições ---------- */
+    function posologia(m) {
+      return [
+        [App.numero(m.dose), m.unidade].filter(Boolean).join(' '),
+        m.via, m.intervalo,
+        m.se_necessario ? 'se necessário' : '', m.acm ? 'ACM' : '',
+        m.correr_em ? `correr em ${m.correr_em} ${m.correr_em_tempo || ''}` : '',
+        m.velocidade_infusao ? `vel. ${App.numero(m.velocidade_infusao)} ${m.velocidade_infusao_unidade || ''}` : '',
+        m.medicamento_do_paciente ? 'medicamento do paciente' : '',
+      ].map((x) => String(x || '').trim()).filter(Boolean).join(' · ');
+    }
 
-                atendimentos.forEach(atendimento => {
-                    const tr = document.createElement('tr');
-                    tr.onclick = () => selecionarAtendimento(atendimento.nro_intern);
-                    
-                    const dataIntern = new Date(atendimento.data_intern);
-                    const dataAlta = atendimento.data_alta ? new Date(atendimento.data_alta) : null;
+    function abaPrescricoes(el) {
+      const lista = prontuario.prescricoes;
+      if (!lista.length) return (el.innerHTML = vazioTxt('Nenhuma prescrição registrada.'));
+      el.innerHTML = `
+        <div class="filtros-aba">
+          <button type="button" class="chip" id="abrirTodas">Expandir todas</button>
+          <button type="button" class="chip" id="fecharTodas">Recolher todas</button>
+          <span class="nota">${lista.length} prescrição(ões) — a mais recente aparece aberta</span>
+        </div>
+        ${lista.slice().reverse().map((p, i) => `
+          <details class="registro" ${i === 0 ? 'open' : ''}>
+            <summary class="registro-cab" style="cursor:pointer">
+              <span class="quando">Prescrição nº ${p.id} · ${App.data(p.data)}${p.adicional ? ' <span class="badge info">Adicional</span>' : ''}${p.cancelada ? ' <span class="badge perigo">Cancelada</span>' : ''}</span>
+              <span class="quem">${[p.profissional ? App.esc(p.profissional) : '', `${p.medicamentos.length} medicamento(s)`, `${p.recomendacoes.length} cuidado(s)`].filter(Boolean).join(' · ')}</span>
+            </summary>
+            <div class="registro-corpo">
+              ${p.cancelada && p.motivo_cancelamento ? `<p class="nota" style="color:var(--danger)">Motivo do cancelamento: ${App.esc(p.motivo_cancelamento)}</p>` : ''}
+              ${p.medicamentos.length ? `
+                <table class="tabela tabela-compacta">
+                  <thead><tr><th>Medicamento</th><th>Posologia</th><th>Observação</th></tr></thead>
+                  <tbody>${p.medicamentos.map((m) => `<tr><td><strong>${App.esc(m.medicamento)}</strong></td>
+                    <td>${App.esc(posologia(m))}</td><td>${App.esc(m.obs || '')}</td></tr>`).join('')}</tbody>
+                </table>` : ''}
+              ${p.dietas.length ? `<div class="subtitulo-sec">Dieta</div><ul style="margin-left:18px">${p.dietas.map((d) =>
+                `<li>${App.esc([d.dieta, d.qtde ? `${App.numero(d.qtde)} ${d.unidade || ''}` : '', d.intervalo].filter(Boolean).join(' · '))}${d.recomendacao ? ` — ${App.esc(d.recomendacao)}` : ''}</li>`).join('')}</ul>` : ''}
+              ${p.recomendacoes.length ? `<div class="subtitulo-sec">Cuidados / recomendações</div><ul style="margin-left:18px">${p.recomendacoes.map((r) =>
+                `<li>${App.esc(r.recomendacao)}${r.complemento ? ` — ${App.esc(r.complemento)}` : ''}${r.intervalo && r.intervalo.trim() ? ` <span class="nota">(${App.esc(r.intervalo.trim())})</span>` : ''}${r.se_necessario ? ' <span class="badge">se necessário</span>' : ''}</li>`).join('')}</ul>` : ''}
+              ${p.observacao ? `<p class="nota" style="margin-top:8px">Observação: ${App.esc(p.observacao)}</p>` : ''}
+              ${!p.medicamentos.length && !p.dietas.length && !p.recomendacoes.length ? vazioTxt('Sem itens ativos nesta prescrição.') : ''}
+            </div>
+          </details>`).join('')}`;
+      el.querySelector('#abrirTodas').addEventListener('click', () => el.querySelectorAll('details').forEach((d) => (d.open = true)));
+      el.querySelector('#fecharTodas').addEventListener('click', () => el.querySelectorAll('details').forEach((d) => (d.open = false)));
+    }
 
-                    tr.innerHTML = `
-                        <td>${atendimento.nro_intern}</td>
-                        <td>${atendimento.nome_paciente}</td>
-                        <td>${dataIntern.toLocaleDateString()}</td>
-                        <td>${dataAlta ? dataAlta.toLocaleDateString() : '-'}</td>
-                    `;
-                    tbody.appendChild(tr);
-                });
-            } catch (error) {
-                console.error('Erro ao buscar atendimentos:', error);
-                alert('Erro ao buscar atendimentos');
-            }
-        }
+    /* ---------- Exames e procedimentos ---------- */
+    function abaExames(el) {
+      const { exames, procedimentos } = prontuario;
+      if (!exames.length && !procedimentos.length) return (el.innerHTML = vazioTxt('Nenhum exame ou procedimento registrado.'));
+      el.innerHTML = `
+        ${exames.length ? `<div class="subtitulo-sec">Exames solicitados (${exames.length})</div>
+          <table class="tabela tabela-compacta">
+            <thead><tr><th>Data</th><th>Exame</th><th>Hipótese / justificativa</th><th>Resultado</th><th>Solicitante</th></tr></thead>
+            <tbody>${exames.map((e) => `<tr>
+              <td class="nowrap">${App.dataHora(e.data_solicitacao)}</td>
+              <td><strong>${App.esc(e.exame || '')}</strong>${e.complemento ? `<span class="sub">${App.esc(e.complemento)}</span>` : ''}${e.tipo_exame ? `<span class="sub">${App.esc(e.tipo_exame)}</span>` : ''}</td>
+              <td>${App.esc([e.hipoteses_diagnosticas, e.justificativa].filter(Boolean).join(' — '))}</td>
+              <td>${e.resultado_recebido ? '<span class="badge ok">Recebido</span>' : '<span class="badge">Não registrado</span>'}</td>
+              <td>${App.esc(e.solicitante || '')}</td></tr>`).join('')}</tbody>
+          </table>
+          <p class="nota" style="margin-top:6px">O sistema antigo registra apenas se o resultado foi recebido; os laudos não ficam neste banco.</p>` : ''}
+        ${procedimentos.length ? `<div class="subtitulo-sec">Procedimentos (${procedimentos.length})</div>
+          <table class="tabela tabela-compacta">
+            <thead><tr><th>Data</th><th>Procedimento</th><th class="num">Qtde</th><th>Complemento</th><th>Profissional</th></tr></thead>
+            <tbody>${procedimentos.map((p) => `<tr>
+              <td class="nowrap">${App.dataHora(p.data_hora)}</td><td>${App.esc(p.procedimento || '')}</td>
+              <td class="num">${App.esc(p.qtde || '')}</td><td>${App.esc([p.complemento, p.justificativa].filter(Boolean).join(' — '))}</td>
+              <td>${App.esc(p.profissional || '')}</td></tr>`).join('')}</tbody>
+          </table>` : ''}`;
+    }
 
-        // Função para selecionar um atendimento
-        async function selecionarAtendimento(id) {
-            try {
-                const [atendimentoResponse, evolucoesResponse] = await Promise.all([
-                    fetch(`/api/atendimentos/${id}`),
-                    fetch(`/api/atendimentos/${id}/evolucoes`)
-                ]);
+    /* ---------- Alta e documentos ---------- */
+    function abaAlta(el) {
+      const { resumosAlta, receitasAlta, atestados } = prontuario;
+      if (!resumosAlta.length && !receitasAlta.length && !atestados.length) {
+        return (el.innerHTML = vazioTxt('Nenhum resumo de alta, receita ou atestado registrado.'));
+      }
+      const bloco = (rot, val) => {
+        if (!val) return '';
+        const c = App.conteudoSeguro(val);
+        return `<div class="subtitulo-sec">${rot}</div><div class="${c.ehTexto ? 'texto' : ''}" style="${c.ehTexto ? 'white-space:pre-wrap' : ''}">${c.html}</div>`;
+      };
+      el.innerHTML = `
+        ${resumosAlta.map((r) => `
+          <article class="registro">
+            <div class="registro-cab"><span class="quando">Resumo de alta · ${App.dataHora(r.data_hora)}</span><span class="quem">${App.esc(r.profissional || '')}</span></div>
+            <div class="registro-corpo">
+              ${bloco('Resumo', r.resumo)}${bloco('Tratamento realizado', r.tratamento)}${bloco('Complicações', r.complicacao)}${bloco('Observações', r.observacoes)}
+            </div>
+          </article>`).join('')}
+        ${receitasAlta.map((r) => `
+          <article class="registro">
+            <div class="registro-cab"><span class="quando">Receita · ${App.dataHora(r.data_hora)}</span>
+              <span class="quem">${App.esc(r.profissional || '')}${r.registro_profissional ? ` · ${App.esc(r.registro_profissional)}` : ''}</span></div>
+            <div class="registro-corpo">
+              ${r.itens.length ? `<ol style="margin-left:20px">${r.itens.map((it) => `<li style="margin-bottom:6px"><strong>${App.esc(it.medicamento)}</strong>${it.qtde ? ` — ${App.esc(it.qtde)}` : ''}
+                <div>${App.esc(it.modo_usar || [App.numero(it.dose), it.unidade, it.via, it.intervalo].filter(Boolean).join(' '))}${it.duracao ? ` · por ${App.esc(it.duracao)}` : ''}</div></li>`).join('')}</ol>`
+                : (r.receita_texto ? bloco('Receita', r.receita_texto) : vazioTxt('Receita sem itens registrados.'))}
+              ${r.obs ? `<p class="nota">Obs.: ${App.esc(r.obs)}</p>` : ''}
+            </div>
+          </article>`).join('')}
+        ${atestados.length ? `<div class="subtitulo-sec">Atestados</div>
+          <table class="tabela tabela-compacta">
+            <thead><tr><th>Emitido em</th><th>Período</th><th>Acompanhante</th><th>Observação</th><th>Profissional</th></tr></thead>
+            <tbody>${atestados.map((a) => `<tr>
+              <td class="nowrap">${App.dataHora(a.data_hora)}</td>
+              <td>${a.data_ini ? `${App.data(a.data_ini)} a ${App.data(a.data_fin)}${a.dias ? ` (${a.dias} dia(s))` : ''}` : (a.horas ? `${a.horas} hora(s)` : '')}</td>
+              <td>${a.acompanhante ? App.esc(a.nome_acompanhante || 'Sim') : ''}</td>
+              <td>${App.esc(a.obs || '')}</td><td>${App.esc(a.profissional || '')}</td></tr>`).join('')}</tbody>
+          </table>` : ''}`;
+    }
 
-                const atendimento = await atendimentoResponse.json();
-                const evolucoes = await evolucoesResponse.json();
-
-                const detalhesDiv = document.getElementById('atendimento-detalhes');
-                const evolucoesDiv = document.getElementById('evolucoes-lista');
-                const btnExportar = document.getElementById('btn-exportar-pdf');
-                
-                // Formatar datas
-                const dataIntern = new Date(atendimento.data_intern).toLocaleDateString('pt-BR');
-                const dataA = atendimento.data_alta ? new Date(atendimento.data_alta).toLocaleDateString('pt-BR') : 'Não registrada';
-                const horaA = atendimento.alta_hora ?  atendimento.alta_hora : '';
-                const dataAlta = `${dataA} - ${horaA}`
-                detalhesDiv.innerHTML = `
-                    <p><strong>Código:</strong> ${atendimento.nro_intern}</p>
-                    <p><strong>Paciente:</strong> ${atendimento.nome_paciente}</p>
-                    <p><strong>Data de Atendimento:</strong> ${dataIntern} - ${atendimento.int_hora}</p>
-                    <p><strong>Data de Alta:</strong> ${dataAlta}</p>
-                `;
-                
-                // Buscar evoluções
-                try {
-                    const response = await fetch(`/api/atendimentos/${atendimento.nro_intern}/evolucoes`);
-                    if (!response.ok) throw new Error('Erro ao buscar evoluções');
-                    
-                    const evolucoes = await response.json();
-                    evolucoesDiv.innerHTML = evolucoes.map(evol => `
-                        <div class="evolucao-item">
-                            <div class="evolucao-header">
-                                <span class="evolucao-data">${new Date(evol.data_hora).toLocaleString('pt-BR')}</span>
-                                <span class="evolucao-usuario">${evol.usuario}</span>
-                            </div>
-                            <div class="evolucao-texto">${evol.evolucao}</div>
-                        </div>
-                    `).join('');
-                    
-                    // Mostrar botão de exportar PDF
-                    btnExportar.style.display = 'block';
-                    btnExportar.onclick = () => exportarPdf(atendimento.nro_intern);
-                } catch (error) {
-                    console.error('Erro:', error);
-                    evolucoesDiv.innerHTML = '<p>Erro ao carregar evoluções</p>';
-                }
-            } catch (error) {
-                console.error('Erro ao buscar detalhes do atendimento:', error);
-                alert('Erro ao buscar detalhes do atendimento');
-            }
-        }
-
-        function exportarPdf(id) {
-            window.open(`/api/atendimentos/${id}/pdf`, '_blank');
-        }
-
-        // Event listener para tecla Enter no campo de busca
-        document.getElementById('searchInput').addEventListener('keypress', function(e) {
-            if (e.key === 'Enter') {
-                buscarAtendimentos();
-            }
-        });
-    </script>
+    /* ---------- Entrada por URL ---------- */
+    const idUrl = Number(App.parametro('id'));
+    const pacUrl = Number(App.parametro('paciente'));
+    if (pacUrl) buscar('paciente', String(pacUrl));
+    if (idUrl) {
+      selecionar(idUrl);
+      if (!pacUrl) buscar('codigo', String(idUrl));
+    }
+  </script>
 </body>
-</html> 
+</html>

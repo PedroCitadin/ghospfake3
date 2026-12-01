@@ -1,686 +1,537 @@
-// prontuarioPdf.js
+// PDF do prontuário completo de um atendimento.
+// Recebe o objeto montado por prontuarioRepo.obterProntuario().
 const PDFDocument = require('pdfkit');
-const pool = require('../config/database');
-
-// NOVO: libs para parsear HTML e decodificar entidades
 const { parseDocument } = require('htmlparser2');
-const { DomUtils } = require('htmlparser2');
 const he = require('he');
+const {
+  formataData, formataDataHora, dataEHora, formataCpf, formataNumero,
+} = require('./format');
+const K = require('./pdfKit');
 
-/** =========================
- *  Utilitários de data/hora
- *  ========================= */
-function formataData(dataStr) {
-  if (!dataStr) return '';
-  const dt = new Date(dataStr);
-  return dt.toLocaleDateString('pt-BR');
+/* ===================== HTML -> parágrafos para o PDFKit ===================== */
+
+// Caracteres fora do conjunto suportado pelas fontes padrão do PDF
+function limparTexto(t) {
+  return String(t || '')
+    .replace(/[​-‍﻿]/g, '')
+    .replace(/\t/g, '    ')
+    .replace(/[→➡]/g, '->')
+    .replace(/←/g, '<-')
+    .replace(/≤/g, '<=')
+    .replace(/≥/g, '>=')
+    .replace(/[✓✔]/g, 'v')
+    .replace(/[^\u0000-ÿ–—‘’“”•…€]/g, '');
 }
 
-function formataDataHora(dataStr) {
-  if (!dataStr) return '';
-  const dt = new Date(dataStr);
-  return dt.toLocaleString('pt-BR');
-}
-
-/** ====================================
- *  Renderer HTML básico para o PDFKit
- *  ==================================== */
-
-/** Seleciona a fonte conforme o estilo atual */
-function aplicarFontePorEstilo(doc, estilo) {
-  const { bold, italic } = estilo;
-  if (bold && italic) {
-    doc.font('Helvetica-BoldOblique');
-  } else if (bold) {
-    doc.font('Helvetica-Bold');
-  } else if (italic) {
-    doc.font('Helvetica-Oblique');
-  } else {
-    doc.font('Helvetica');
-  }
-}
-
-/** Quebra de linha "segura" */
-function novaLinha(doc, linhas = 1) {
-  for (let i = 0; i < linhas; i++) {
-    doc.text('\n');
-  }
-}
-
-/**
- * Renderiza uma lista (ul/ol) de <li> em PDF.
- * Para <ul> usa •, para <ol> usa 1., 2., ...
- */
-function renderLista(doc, nodes, estilo, numerada = false, nivel = 0) {
-  let indice = 1;
-  nodes.forEach(node => {
-    if (node.type === 'tag' && node.name === 'li') {
-      const prefixo = numerada ? `${indice}. ` : '• ';
-      aplicarFontePorEstilo(doc, estilo);
-      const opts = estilo.underline ? { underline: true } : {};
-
-      doc.text(' '.repeat(nivel * 2) + prefixo, { continued: true, ...opts });
-      renderHtmlNodes(doc, node.children || [], estilo);
-      doc.text('', { continued: false });
-      indice++;
-    }
-  });
-  novaLinha(doc, 0.3);
-}
-
-/**
- * Renderiza nós HTML (filhos) respeitando estilos inline.
- * Suporte: p, div, br, b/strong, i/em, u, ul/ol/li, texto.
- */
-function renderHtmlNodes(doc, nodes, estiloAtual) {
-  for (const node of nodes) {
-    if (node.type === 'text') {
-      const txt = he.decode(node.data || '');
-      // Evita escrever apenas nós vazios invisíveis
-      if (txt.length === 0) continue;
-
-      aplicarFontePorEstilo(doc, estiloAtual);
-      const opts = estiloAtual.underline ? { underline: true } : {};
-      doc.text(txt, { continued: true, ...opts });
-    } else if (node.type === 'tag') {
-      const tag = (node.name || '').toLowerCase();
-      const estilo = { ...estiloAtual };
-
-      if (tag === 'br') {
-        doc.text('', { continued: false });
-        novaLinha(doc, 1);
-        continue;
-      }
-
-      if (tag === 'p' || tag === 'div') {
-        doc.text('', { continued: false });
-        renderHtmlNodes(doc, node.children || [], estilo);
-        doc.text('', { continued: false });
-        novaLinha(doc, 1);
-        continue;
-      }
-
-      if (tag === 'strong' || tag === 'b') {
-        estilo.bold = true;
-        renderHtmlNodes(doc, node.children || [], estilo);
-        continue;
-      }
-
-      if (tag === 'em' || tag === 'i') {
-        estilo.italic = true;
-        renderHtmlNodes(doc, node.children || [], estilo);
-        continue;
-      }
-
-      if (tag === 'u') {
-        estilo.underline = true;
-        renderHtmlNodes(doc, node.children || [], estilo);
-        continue;
-      }
-
-      if (tag === 'ul') {
-        doc.text('', { continued: false });
-        renderLista(doc, node.children || [], estilo, false);
-        continue;
-      }
-
-      if (tag === 'ol') {
-        doc.text('', { continued: false });
-        renderLista(doc, node.children || [], estilo, true);
-        continue;
-      }
-
-      // Outras tags (ex.: span): renderiza conteúdo interno
-      renderHtmlNodes(doc, node.children || [], estilo);
-    }
-  }
-}
-
-/**
- * Renderiza um fragmento HTML no PDF, com suporte a tags básicas
- */
-function renderHtmlToPdf(doc, html, { fontSize = 10 } = {}) {
-  const safeHtml = html || '';
-  const decoded = he.decode(safeHtml);
-  const dom = parseDocument(decoded);
-  const rootChildren = DomUtils.getChildren(dom) || [];
-
-  doc.fontSize(fontSize);
-  const estiloBase = { bold: false, italic: false, underline: false };
-  renderHtmlNodes(doc, rootChildren, estiloBase);
-
-  // Finaliza qualquer "continued"
-  doc.text('', { continued: false });
-}
-
-/** ============================
- *  Utilitário de bloco seccionado
- *  ============================ */
-function desenharBloco(doc, titulo, conteudo) {
-  // Espaço antes do bloco
-  doc.moveDown(0.5);
-
-  // Guardar posição inicial do bloco
-  const startY = doc.y;
-  const startX = doc.page.margins.left;
-  const boxWidth = doc.page.width - doc.page.margins.left - doc.page.margins.right;
-
-  // Título do bloco com fundo cinza
-  doc.rect(startX, startY - 5, boxWidth, 20).fill('#f0f0f0');
-
-  doc.font('Helvetica-Bold')
-    .fontSize(12)
-    .fillColor('#333333')
-    .text(titulo, startX + 10, startY)
-    .moveDown(1);
-
-  // Linha separadora
-  doc.strokeColor('#666666')
-    .lineWidth(1)
-    .moveTo(startX, doc.y)
-    .lineTo(startX + boxWidth, doc.y)
-    .stroke()
-    .moveDown(0.3);
-
-  // Conteúdo
-  doc.font('Helvetica')
-    .fontSize(10)
-    .fillColor('#000000');
-
-  // Força o cursor para a margem esquerda
-  doc.x = doc.page.margins.left;
-
-  // Desenhar conteúdo
-  conteudo();
-
-  // Espaço após o bloco
-  doc.moveDown(0.5);
-}
-
-/** ============================
- *  Geração principal do PDF
- *  ============================ */
-async function gerarPdf(internId) {
-  const doc = new PDFDocument({
-    margin: 20,
-    size: 'A4',
-    info: {
-      Title: 'Prontuário Eletrônico',
-      Author: 'GHosp',
-      Subject: 'Relatório de Atendimento'
-    }
-  });
-
-  // Cabeçalho
-  const desenharCabecalho = () => {
-    // Logo
-    try {
-      doc.image('public/logo.png', doc.page.margins.left, 10, { width: 150 });
-    } catch (e) {
-      // Se não tiver logo, segue sem quebrar
-    }
-
-    // Título
-    doc.font('Helvetica-Bold')
-      .fontSize(18)
-      .fillColor('#333333')
-      .text('PRONTUÁRIO ELETRÔNICO', doc.page.width / 2, 30, { align: 'center' });
-
-    // Linha separadora
-    doc.strokeColor('#666666')
-      .lineWidth(1)
-      .moveTo(doc.page.margins.left, 60)
-      .lineTo(doc.page.width - doc.page.margins.right, 60)
-      .stroke();
-
-    // Ajusta o cursor para começar após o cabeçalho
-    doc.y = 70;
-
-    // Reset das configurações de fonte
-    doc.font('Helvetica')
-      .fontSize(10)
-      .fillColor('#000000');
+function htmlParaParagrafos(html) {
+  const paras = [];
+  let atual = null;
+  const abrir = (extra = {}) => {
+    atual = { runs: [], ...extra };
+    paras.push(atual);
+    return atual;
+  };
+  const fechar = () => {
+    atual = null;
   };
 
-  // Desenha na primeira página e em todas as subsequentes
-  desenharCabecalho();
-  doc.on('pageAdded', () => desenharCabecalho());
-
-  try {
-    // ------------- Consultas -------------
-    const { rows: [cabecalho] } = await pool.query(`
-      SELECT 
-        i.nro_intern,
-        p.nome,
-        p.data_nasc,
-        p.sexo,
-        p.cpf,
-        p.mae,
-        i.data_intern,
-        i.int_hora,
-        i.data_alta,
-        i.alta_hora,
-        (SELECT descricao FROM convenio WHERE convenio = i.convenio) AS convenio,
-        (SELECT nome FROM medicos WHERE id = i.med_responsavel) AS medico
-      FROM public.intern i
-      INNER JOIN public.paciente p ON p.paciente = i.paciente
-      WHERE i.nro_intern = $1
-      LIMIT 1
-    `, [internId]);
-
-    const { rows: triagens } = await pool.query(`
-      SELECT 
-        t.id,
-        t.intern_id,
-        to_char(t.hora_triagem, 'DD/MM/YYYY HH24:MI:SS') hora_triagem,
-        t.enfermeiro_id,
-        (SELECT nome FROM medicos WHERE id = t.enfermeiro_id) AS enf,
-        t.queixa,
-        t.peso_kg,
-        t.estatura_cm,
-        t.temperatura,
-        t.pa_max,
-        t.pa_min,
-        t.freq_respiratoria,
-        t.pulsacao,
-        t.glicemia,
-        t.sat_so2,
-        t.anotacoes_enfermagem,
-        t.escala_manchester
-      FROM prescricao.triagens_v t
-      WHERE t.intern_id = $1
-      ORDER BY t.hora_triagem
-    `, [internId]);
-
-    const { rows: evolucoes } = await pool.query(`
-      SELECT
-        e.id,
-        e.evolucao,
-        e.user_id,
-        e.intern_id,
-        e.data_hora,
-        (SELECT nome FROM medicos WHERE user_id = e.user_id) AS profissional
-      FROM prescricao.evolucoes_v e
-      WHERE e.intern_id = $1
-      ORDER BY e.data_hora
-    `, [internId]);
-
-    // *** MEDICAMENTOS: traz também dados da prescrição (número e data) ***
-    const { rows: medicamentos } = await pool.query(`
-      SELECT
-        r.id,
-        r.prescricao_id,
-        r.matmed_nome,
-        r.dose,
-        r.unidade_nm,
-        r.viaaplic_via,
-        r.intervalo_nm,
-        r.obs,
-        p.id AS presc_id,
-        p.id AS presc_num,
-        p.data AS presc_dt
-      FROM prescricao.vw_receitas r
-      JOIN prescricao.vw_prescricaos p ON r.prescricao_id = p.id
-      WHERE p.intern_id = $1
-      ORDER BY p.id, r.id
-    `, [internId]);
-
-    const { rows: dietas } = await pool.query(`
-      SELECT d.*
-      FROM prescricao.vw_presdietas d
-      JOIN prescricao.vw_prescricaos p ON d.prescricao_id = p.id
-      WHERE p.intern_id = $1
-      ORDER BY d.id
-    `, [internId]);
-
-    const { rows: procedimentos } = await pool.query(`
-      SELECT proc.*
-      FROM prescricao.vw_prescricao_procedimentos proc
-      WHERE proc.intern_id = $1
-      ORDER BY proc.id
-    `, [internId]);
-
-    const { rows: exames } = await pool.query(`
-      SELECT ex.*
-      FROM prescricao.solicitacoes_exames_v ex
-      WHERE ex.intern_id = $1
-      ORDER BY ex.updated_at
-    `, [internId]);
-
-    const { rows: recomendacoes } = await pool.query(`
-      SELECT rec.*
-      FROM prescricao.vw_pres_recs rec
-      JOIN prescricao.vw_prescricaos p ON rec.prescricao_id = p.id
-      WHERE p.intern_id = $1
-      ORDER BY rec.id
-    `, [internId]);
-
-    const { rows: receitas } = await pool.query(`
-      SELECT 
-        ra.id, ra.intern_id, ra.medico_id, ra.obs, ra.created_at, ra.updated_at, 
-        ra.tiporec_id, ra.inativo, ra.receita_bloco,
-        (SELECT nome FROM medicos WHERE user_id = ra.medico_id) AS medico_nome
-      FROM prescricao.receitaaltas ra
-      WHERE ra.intern_id = $1
-      ORDER BY ra.created_at
-    `, [internId]);
-
-    // -------- Agrupamento de medicamentos por prescrição --------
-    const medsByPresc = medicamentos.reduce((acc, m) => {
-      const key = m.prescricao_id || m.presc_id;
-      if (!acc[key]) {
-        acc[key] = {
-          header: { num: m.presc_num, dt: m.presc_dt },
-          items: []
-        };
+  function percorrer(nodes, estilo, ctx) {
+    for (const n of nodes || []) {
+      if (n.type === 'text') {
+        const t = n.data.replace(/\s+/g, ' ');
+        if (!atual && !t.trim()) continue;
+        (atual || abrir({ nivel: ctx.nivel })).runs.push({ text: t, ...estilo });
+        continue;
       }
-      acc[key].items.push(m);
-      return acc;
-    }, {});
+      if (n.type !== 'tag') continue;
+      const tag = n.name.toLowerCase();
+      const st = { ...estilo };
 
-    // ============ Montagem do PDF ============
-
-    // 1. Cabeçalho - Dados do Paciente e Atendimento
-    desenharBloco(doc, 'DADOS DO PACIENTE E ATENDIMENTO', () => {
-      if (!cabecalho) {
-        doc.text('Nenhum dado encontrado.');
-        return;
+      switch (tag) {
+        case 'script':
+        case 'style':
+        case 'img':
+          break;
+        case 'br':
+          if (atual) fechar();
+          else paras.push({ runs: [] });
+          break;
+        case 'ul':
+        case 'ol':
+          fechar();
+          percorrer(n.children, st, { ordenada: tag === 'ol', n: 0, nivel: (ctx.nivel || 0) + 1 });
+          fechar();
+          break;
+        case 'li':
+          fechar();
+          ctx.n = (ctx.n || 0) + 1;
+          abrir({ marcador: ctx.ordenada ? `${ctx.n}.` : '•', nivel: ctx.nivel || 1 });
+          percorrer(n.children, st, { ...ctx, nivel: ctx.nivel });
+          fechar();
+          break;
+        case 'h1': case 'h2': case 'h3': case 'h4': case 'h5': case 'h6':
+          fechar();
+          percorrer(n.children, { ...st, bold: true }, ctx);
+          fechar();
+          break;
+        case 'p': case 'div': case 'tr': case 'table': case 'tbody': case 'thead': case 'blockquote':
+          fechar();
+          percorrer(n.children, st, ctx);
+          fechar();
+          break;
+        case 'td': case 'th':
+          percorrer(n.children, tag === 'th' ? { ...st, bold: true } : st, ctx);
+          if (atual) atual.runs.push({ text: '   ', ...st });
+          break;
+        case 'b': case 'strong':
+          percorrer(n.children, { ...st, bold: true }, ctx);
+          break;
+        case 'i': case 'em':
+          percorrer(n.children, { ...st, italic: true }, ctx);
+          break;
+        case 'u':
+          percorrer(n.children, { ...st, underline: true }, ctx);
+          break;
+        default:
+          percorrer(n.children, st, ctx);
       }
-
-      const colWidth = (doc.page.width - doc.page.margins.left - doc.page.margins.right - 20) / 2;
-
-      // Coluna 1
-      doc.font('Helvetica-Bold').text('Nº Interno:', doc.page.margins.left, doc.y, { continued: true })
-        .font('Helvetica').text(` ${cabecalho.nro_intern || ''}`)
-        .moveDown(0.3);
-
-      doc.font('Helvetica-Bold').text('Paciente:', doc.page.margins.left, doc.y, { continued: true })
-        .font('Helvetica').text(` ${cabecalho.nome || ''}`)
-        .moveDown(0.3);
-
-      doc.font('Helvetica-Bold').text('Data Nasc:', doc.page.margins.left, doc.y, { continued: true })
-        .font('Helvetica').text(` ${formataData(cabecalho.data_nasc)}`)
-        .moveDown(0.3);
-
-      doc.font('Helvetica-Bold').text('Sexo:', doc.page.margins.left, doc.y, { continued: true })
-        .font('Helvetica').text(` ${cabecalho.sexo || ''}`)
-        .moveDown(0.3);
-
-      doc.font('Helvetica-Bold').text('CPF:', doc.page.margins.left, doc.y, { continued: true })
-        .font('Helvetica').text(` ${cabecalho.cpf || ''}`)
-        .moveDown(0.3);
-
-      // Coluna 2
-      doc.font('Helvetica-Bold').text('Mãe:', doc.page.margins.left + colWidth + 20, doc.y - 75, { continued: true })
-        .font('Helvetica').text(` ${cabecalho.mae || ''}`)
-        .moveDown(0.3);
-
-      doc.font('Helvetica-Bold').text('Data Internação:', doc.page.margins.left + colWidth + 20, doc.y, { continued: true })
-        .font('Helvetica').text(` ${formataData(cabecalho.data_intern)} ${cabecalho.int_hora || ''}`)
-        .moveDown(0.3);
-
-      doc.font('Helvetica-Bold').text('Data Alta:', doc.page.margins.left + colWidth + 20, doc.y, { continued: true })
-        .font('Helvetica').text(` ${cabecalho.data_alta ? formataData(cabecalho.data_alta) + ' ' + (cabecalho.alta_hora || '') : 'Ainda internado'}`)
-        .moveDown(0.3);
-
-      doc.font('Helvetica-Bold').text('Convênio:', doc.page.margins.left + colWidth + 20, doc.y, { continued: true })
-        .font('Helvetica').text(` ${cabecalho.convenio || ''}`)
-        .moveDown(0.3);
-
-      doc.font('Helvetica-Bold').text('Médico Responsável:', doc.page.margins.left + colWidth + 20, doc.y, { continued: true })
-        .font('Helvetica').text(` ${cabecalho.medico || ''}`)
-        .moveDown(0.3);
-    });
-
-    // 2. TRIAGENS
-    desenharBloco(doc, 'TRIAGENS', () => {
-      if (triagens.length === 0) {
-        doc.text('Nenhuma triagem registrada.');
-        return;
-      }
-
-      triagens.forEach((t, i) => {
-        if (i > 0) doc.moveDown(0.5);
-
-        doc.font('Helvetica-Bold')
-          .text(`${t.hora_triagem || ''}, Enfermeiro(a): ${t.enf || ''}`)
-          .moveDown(0.3);
-
-        doc.font('Helvetica')
-          .text(`Queixa: ${t.queixa || ''}`)
-          .moveDown(0.3);
-
-        const colWidth = (doc.page.width - doc.page.margins.left - doc.page.margins.right - 20) / 2;
-
-        doc.text(`Peso: ${t.peso_kg || ''} kg`, doc.page.margins.left, doc.y)
-          .text(`Altura: ${t.estatura_cm || ''} cm`, doc.page.margins.left + colWidth + 20, doc.y)
-          .moveDown(0.3);
-
-        doc.text(`Temperatura: ${t.temperatura || ''}°C`, doc.page.margins.left, doc.y)
-          .text(`PA: ${t.pa_max || ''}/${t.pa_min || ''}`, doc.page.margins.left + colWidth + 20, doc.y)
-          .moveDown(0.3);
-
-        doc.text(`FR: ${t.freq_respiratoria || ''}`, doc.page.margins.left, doc.y)
-          .text(`Pulso: ${t.pulsacao || ''}`, doc.page.margins.left + colWidth + 20, doc.y)
-          .moveDown(0.3);
-
-        doc.text(`Glicemia: ${t.glicemia || ''}`, doc.page.margins.left, doc.y)
-          .text(`SatO2: ${t.sat_so2 || ''}`, doc.page.margins.left + colWidth + 20, doc.y)
-          .moveDown(0.3);
-
-        doc.text(`Anotações: ${t.anotacoes_enfermagem || ''}`)
-          .moveDown(0.3);
-
-        doc.text(`Escala Manchester: ${t.escala_manchester || ''}`)
-          .moveDown(0.3);
-      });
-    });
-
-    // 3. EVOLUÇÕES (AGORA COM HTML)
-    desenharBloco(doc, 'EVOLUÇÕES', () => {
-      if (evolucoes.length === 0) {
-        doc.text('Nenhuma evolução registrada.');
-        return;
-      }
-
-      evolucoes.forEach((ev, i) => {
-        if (i > 0) {
-          // Linha separadora entre evoluções
-          doc.strokeColor('#cccccc')
-            .lineWidth(0.5)
-            .moveTo(doc.page.margins.left, doc.y)
-            .lineTo(doc.page.width - doc.page.margins.right, doc.y)
-            .stroke()
-            .moveDown(0.5);
-        }
-
-        doc.font('Helvetica-Bold')
-          .text(`Profissional: ${ev.profissional || ''} (${formataDataHora(ev.data_hora)})`)
-          .moveDown(0.3);
-
-        // Rótulo + HTML renderizado
-        doc.font('Helvetica-Bold').text('Evolução:', { continued: false });
-        renderHtmlToPdf(doc, ev.evolucao, { fontSize: 10 });
-        doc.moveDown(0.9);
-      });
-    });
-
-    // Nova página para prescrições
-    doc.addPage();
-
-    // 4. MEDICAMENTOS (quebrado por prescrição)
-    desenharBloco(doc, 'MEDICAMENTOS', () => {
-      if (medicamentos.length === 0) {
-        doc.text('Nenhum medicamento prescrito.');
-        return;
-      }
-
-      const grupos = Object.values(medsByPresc);
-
-      grupos.forEach((grupo, idx) => {
-        if (idx > 0) {
-          // separador entre prescrições
-          doc.moveDown(0.6);
-          doc.strokeColor('#cccccc')
-            .lineWidth(0.5)
-            .moveTo(doc.page.margins.left, doc.y)
-            .lineTo(doc.page.width - doc.page.margins.right, doc.y)
-            .stroke()
-            .moveDown(0.4);
-        }
-
-        const tituloPresc = `Prescrição ${grupo.header.num || '(sem número)'} — ${
-          grupo.header.dt ? formataDataHora(grupo.header.dt) : ''
-        }`;
-
-        doc.font('Helvetica-Bold')
-          .text(tituloPresc)
-          .moveDown(0.3);
-
-        grupo.items.forEach((m, i) => {
-          if (i > 0) doc.moveDown(0.2);
-
-          doc.font('Helvetica-Bold')
-            .text(`${m.matmed_nome || ''}`)
-            .moveDown(0.1);
-
-          doc.font('Helvetica')
-            .text(`Dose: ${m.dose || ''} ${m.unidade_nm || ''}`)
-            .text(`Via: ${m.viaaplic_via || ''}`)
-            .text(`Intervalo: ${m.intervalo_nm || ''}`)
-            .text(`Observações: ${m.obs || ''}`);
-        });
-      });
-    });
-
-    // 5. DIETAS
-    desenharBloco(doc, 'DIETAS', () => {
-      if (dietas.length === 0) {
-        doc.text('Nenhuma dieta prescrita.');
-        return;
-      }
-
-      dietas.forEach((d, i) => {
-        if (i > 0) doc.moveDown(0.3);
-
-        doc.font('Helvetica-Bold')
-          .text(`${d.nm_dieta || ''}`)
-          .moveDown(0.2);
-
-        doc.font('Helvetica')
-          .text(`Recomendação: ${d.recomendacao || ''}`)
-          .moveDown(0.3);
-      });
-    });
-
-    // 6. PROCEDIMENTOS
-    desenharBloco(doc, 'PROCEDIMENTOS', () => {
-      if (procedimentos.length === 0) {
-        doc.text('Nenhum procedimento prescrito.');
-        return;
-      }
-
-      procedimentos.forEach((p, i) => {
-        if (i > 0) doc.moveDown(0.3);
-
-        doc.font('Helvetica-Bold')
-          .text(`${p.procedimento || ''}`)
-          .moveDown(0.2);
-
-        doc.font('Helvetica')
-          .text(`Profissional: ${p.profissional || ''}`)
-          .text(`Complemento: ${p.complemento || ''}`)
-          .moveDown(0.3);
-      });
-    });
-
-    // 7. EXAMES
-    desenharBloco(doc, 'EXAMES', () => {
-      if (exames.length === 0) {
-        doc.text('Nenhum exame solicitado.');
-        return;
-      }
-
-      exames.forEach((e, i) => {
-        if (i > 0) doc.moveDown(0.3);
-
-        doc.font('Helvetica-Bold')
-          .text(`${e.procedimento || ''}`)
-          .moveDown(0.2);
-
-        doc.font('Helvetica')
-          .text(`Solicitante: ${e.profissional || ''}`)
-          .text(`Data: ${formataDataHora(e.updated_at) || ''}`)
-          .moveDown(0.3);
-      });
-    });
-
-    // 8. RECOMENDAÇÕES
-    desenharBloco(doc, 'RECOMENDAÇÕES', () => {
-      if (recomendacoes.length === 0) {
-        doc.text('Nenhuma recomendação registrada.');
-        return;
-      }
-
-      recomendacoes.forEach((r, i) => {
-        if (i > 0) doc.moveDown(0.3);
-
-        doc.font('Helvetica-Bold')
-          .text(`${r.recomendacao || ''}`)
-          .moveDown(0.2);
-
-        doc.font('Helvetica')
-          .text(`Complemento: ${r.complemento || ''}`)
-          .text(`Intervalo: ${r.intervalo_nm || ''}`)
-          .moveDown(0.3);
-      });
-    });
-
-    // 9. RECEITAS
-    for (const receita of receitas) {
-      const { rows: itens } = await pool.query(`
-        SELECT matmed_nome, modo_usar
-        FROM prescricao.receitaaltaitens
-        WHERE receitaalta_id = $1
-      `, [receita.id]);
-
-      doc.addPage();
-
-      desenharBloco(doc, 'RECEITA MÉDICA', () => {
-        doc.font('Helvetica-Bold')
-          .text(`Médico Responsável: ${receita.medico_nome || 'Não informado'}`)
-          .moveDown(0.2);
-
-        doc.font('Helvetica-Bold')
-          .text(`Data da Receita: ${formataDataHora(receita.created_at)}`)
-          .moveDown(0.5);
-
-        if (itens.length === 0) {
-          doc.text('Nenhum item registrado para esta receita.');
-          return;
-        }
-
-        doc.font('Helvetica');
-        itens.forEach(item => {
-          doc.text(`• ${item.matmed_nome || ''} - ${item.modo_usar || ''}`)
-            .moveDown(0.2);
-        });
-      });
     }
-
-    // Rodapé
-    const dataGeracao = new Date().toLocaleString('pt-BR');
-    doc.fontSize(8)
-      .text(`Documento gerado em: ${dataGeracao}`, doc.page.margins.left, doc.page.height - 50);
-
-    doc.end();
-  } catch (err) {
-    console.error('Erro ao gerar PDF:', err);
-    doc.end();
-    throw err;
   }
 
+  percorrer(parseDocument(html).children, {}, {});
+  return paras;
+}
+
+function textoParaParagrafos(texto) {
+  return String(texto).replace(/\r\n?/g, '\n').split('\n').map((linha) => ({
+    runs: linha.trim() ? [{ text: linha }] : [],
+  }));
+}
+
+function prepararConteudo(conteudo) {
+  let s = String(conteudo || '');
+  // Alguns registros antigos foram gravados com o HTML "escapado"
+  if (!/<[a-zA-Z/]/.test(s) && /&lt;/i.test(s)) s = he.decode(s);
+  return /<\/?[a-zA-Z][^>]*>/.test(s) ? htmlParaParagrafos(s) : textoParaParagrafos(he.decode(s));
+}
+
+function fonte(estilo) {
+  if (estilo.bold && estilo.italic) return 'Helvetica-BoldOblique';
+  if (estilo.bold) return 'Helvetica-Bold';
+  if (estilo.italic) return 'Helvetica-Oblique';
+  return 'Helvetica';
+}
+
+function renderizarConteudo(doc, conteudo, { tamanho = 9 } = {}) {
+  const paras = prepararConteudo(conteudo);
+  const x0 = doc.page.margins.left;
+  const largura = K.largura(doc);
+  let brancos = 0;
+
+  paras.forEach((p) => {
+    const runs = p.runs
+      .map((r) => ({ ...r, text: limparTexto(r.text) }))
+      .filter((r) => r.text.length);
+    // remove espaços nas pontas do parágrafo
+    if (runs.length) {
+      runs[0].text = runs[0].text.replace(/^\s+/, '');
+      runs[runs.length - 1].text = runs[runs.length - 1].text.replace(/\s+$/, '');
+    }
+    const temTexto = runs.some((r) => r.text.trim());
+    if (!temTexto) {
+      if (brancos++ < 1) doc.moveDown(0.4); // no máximo uma linha em branco seguida
+      return;
+    }
+    brancos = 0;
+
+    const recuo = (p.nivel || 0) * 12;
+    if (p.marcador) runs.unshift({ text: `${p.marcador} ` });
+    doc.fontSize(tamanho).fillColor(K.COR.texto);
+    runs.forEach((r, i) => {
+      const opts = { continued: i < runs.length - 1, underline: Boolean(r.underline), width: largura - recuo };
+      doc.font(fonte(r));
+      if (i === 0) doc.text(r.text, x0 + recuo, doc.y, opts);
+      else doc.text(r.text, opts);
+    });
+    doc.moveDown(0.15);
+  });
+  doc.x = x0;
+  doc.font('Helvetica');
+}
+
+/* ============================== Seções ============================== */
+
+function juntar(...partes) {
+  return partes.map(K.texto).filter(Boolean).join(' ');
+}
+
+function cidTexto(cod, desc) {
+  return cod ? juntar(cod, desc ? `— ${desc}` : '') : '';
+}
+
+function secaoIdentificacao(doc, a) {
+  K.secao(doc, 'Paciente');
+  K.grade(doc, [
+    ['Nome', a.nome_paciente, { span: 2, negrito: true }],
+    ['Nome social', a.nome_social, { span: 2 }],
+    ['Nascimento', juntar(formataData(a.data_nasc), a.idade_no_atendimento ? `(${a.idade_no_atendimento} no atendimento)` : '')],
+    ['Sexo', { M: 'Masculino', F: 'Feminino' }[a.sexo] || a.sexo],
+    ['CPF', formataCpf(a.cpf)],
+    ['CNS', a.cns],
+    ['Mãe', a.mae, { span: 2 }],
+    ['Código do paciente', a.paciente],
+    ['Óbito', a.data_obito ? formataData(a.data_obito) : null, { cor: K.COR.alerta }],
+  ], 4);
+
+  if (a.alergias) {
+    doc.moveDown(0.3);
+    K.alerta(doc, 'Alergias registradas', a.alergias);
+  }
+
+  K.secao(doc, 'Atendimento');
+  K.grade(doc, [
+    ['Nº atendimento', a.nro_intern, { negrito: true }],
+    ['Tipo', a.tipo_atendimento],
+    ['Caráter', a.carater],
+    ['Situação', a.situacao],
+    ['Entrada', dataEHora(a.data_intern, a.int_hora)],
+    ['Alta médica', dataEHora(a.data_alta_med, a.alta_med_hora)],
+    ['Alta administrativa', a.data_alta ? dataEHora(a.data_alta, a.alta_hora) : 'Sem alta registrada'],
+    ['Permanência', a.dias_permanencia !== null ? `${a.dias_permanencia} dia(s)` : ''],
+    ['Convênio', a.convenio_nome],
+    ['Clínica', a.clinica_nome],
+    ['Setor', a.setor_nome],
+    ['Leito', juntar(a.quarto, a.leito ? `/ ${a.leito}` : '')],
+    ['Médico responsável', juntar(a.medico_responsavel, a.medico_responsavel_registro ? `— ${a.medico_responsavel_registro}` : ''), { span: 2 }],
+    ['Médico solicitante', a.medico_solicitante, { span: 2 }],
+    ['Motivo da alta', a.motivo_alta, { span: 2 }],
+    ['Transferido para', a.local_transferencia, { span: 2 }],
+    ['Nº guia', a.nro_guia],
+    ['Atendimento de origem', a.nro_intern_origem],
+  ], 4);
+}
+
+function secaoDiagnosticos(doc, a, cids) {
+  const temAlgo = a.cid_provisorio || a.cid_definitivo || a.cid_secundario || a.diagnostico || cids.length;
+  K.secao(doc, 'Diagnósticos');
+  if (!temAlgo) return K.vazio(doc, 'Nenhum diagnóstico registrado.');
+
+  K.grade(doc, [
+    ['CID provisório', cidTexto(a.cid_provisorio, a.cid_provisorio_desc), { span: 2 }],
+    ['CID definitivo', cidTexto(a.cid_definitivo, a.cid_definitivo_desc), { span: 2, negrito: true }],
+    ['CID secundário', cidTexto(a.cid_secundario, a.cid_secundario_desc), { span: 2 }],
+    ['CID do óbito', a.cid_obito, { span: 2 }],
+    ['Diagnóstico (texto)', a.diagnostico, { span: 4 }],
+  ], 4);
+
+  if (cids.length) {
+    doc.moveDown(0.2);
+    K.tabela(doc, [
+      { titulo: 'Data', largura: 1 },
+      { titulo: 'CID', largura: 0.8 },
+      { titulo: 'Descrição', largura: 4 },
+      { titulo: 'Profissional', largura: 2.2 },
+    ], cids.map((c) => [formataData(c.data), c.cid, juntar(c.descricao, c.obs ? `(${c.obs})` : ''), c.profissional]));
+  }
+}
+
+function secaoTriagens(doc, triagens) {
+  if (!triagens.length) return;
+  K.secao(doc, 'Triagem / Classificação de risco', triagens.length);
+  triagens.forEach((t, i) => {
+    if (i > 0) K.separador(doc);
+    K.subtitulo(doc, formataDataHora(t.hora_triagem), t.profissional ? `Profissional: ${t.profissional}` : '');
+    K.grade(doc, [
+      ['Queixa', t.queixa, { span: 4 }],
+      ['PA (mmHg)', t.pa_max || t.pa_min ? `${t.pa_max ?? '-'} x ${t.pa_min ?? '-'}` : ''],
+      ['FC (bpm)', t.pulsacao],
+      ['FR (irpm)', t.freq_respiratoria],
+      ['Temperatura (°C)', formataNumero(t.temperatura)],
+      ['SatO2 (%)', formataNumero(t.sat_so2)],
+      ['Glicemia', t.glicemia],
+      ['Peso (kg)', formataNumero(t.peso_kg)],
+      ['Altura (cm)', t.estatura_cm],
+      ['IMC', formataNumero(t.imc)],
+      ['Glasgow', t.glasgow],
+      ['Classificação (escala Manchester)', t.escala_manchester],
+      ['Fluxograma', t.fluxo_manchester],
+      ['Gestante', t.gestante ? 'Sim' : null],
+      ['Anotações de enfermagem', t.anotacoes_enfermagem, { span: 4 }],
+    ], 4);
+  });
+}
+
+function secaoSinaisVitais(doc, sinais) {
+  if (!sinais.length) return;
+  K.secao(doc, 'Sinais vitais', sinais.length);
+  K.tabela(doc, [
+    { titulo: 'Data/hora', largura: 1.5 },
+    { titulo: 'PA', largura: 0.9, alinhamento: 'center' },
+    { titulo: 'FC', largura: 0.55, alinhamento: 'center' },
+    { titulo: 'FR', largura: 0.55, alinhamento: 'center' },
+    { titulo: 'Tax', largura: 0.6, alinhamento: 'center' },
+    { titulo: 'SatO2', largura: 0.65, alinhamento: 'center' },
+    { titulo: 'Glic.', largura: 0.6, alinhamento: 'center' },
+    { titulo: 'Diurese', largura: 0.75, alinhamento: 'center' },
+    { titulo: 'Outros / Obs.', largura: 2.2 },
+    { titulo: 'Profissional', largura: 2 },
+  ], sinais.map((s) => [
+    formataDataHora(s.data_hora),
+    s.pa_max || s.pa_min ? `${s.pa_max || '-'}x${s.pa_min || '-'}` : '',
+    s.freq_cardiaca, s.freq_respiratoria, s.temperatura, s.sat_o2, s.glicemia, s.diurese,
+    juntar(s.glasgow !== null && s.glasgow !== undefined ? `Glasgow ${s.glasgow}` : '', s.outros, s.obs),
+    s.profissional,
+  ]), { fonte: 7.5 });
+}
+
+function secaoEvolucoes(doc, evolucoes) {
+  K.secao(doc, 'Anamnese e evoluções', evolucoes.length);
+  if (!evolucoes.length) return K.vazio(doc, 'Nenhuma evolução registrada.');
+
+  // As anamneses vêm em várias linhas (uma por tópico): agrupa pelo mesmo momento/profissional
+  const blocos = [];
+  evolucoes.forEach((e) => {
+    const ult = blocos[blocos.length - 1];
+    if (e.tipo === 'ANAMNESE' && ult && ult.tipo === 'ANAMNESE' && ult.data_hora === e.data_hora && ult.profissional === e.profissional) {
+      ult.textos.push(e.evolucao);
+    } else {
+      blocos.push({ ...e, textos: [e.evolucao] });
+    }
+  });
+
+  blocos.forEach((e, i) => {
+    if (i > 0) K.separador(doc);
+    const titulo = `${formataDataHora(e.data_hora)}  —  ${e.tipo === 'ANAMNESE' ? 'Anamnese' : 'Evolução'}${e.categoria ? ` (${e.categoria})` : ''}`;
+    const prof = juntar(e.profissional, e.registro_profissional ? `— ${e.registro_profissional}` : '');
+    K.subtitulo(doc, titulo, prof);
+    if (e.reavaliacao || e.retroativa) {
+      doc.font('Helvetica-Oblique').fontSize(8).fillColor(K.COR.suave)
+        .text([e.reavaliacao ? 'Reavaliação' : '', e.retroativa ? 'Registro retroativo' : ''].filter(Boolean).join(' • '));
+    }
+    e.textos.forEach((t) => renderizarConteudo(doc, t));
+  });
+}
+
+function descreverMedicamento(m) {
+  const partes = [
+    juntar(formataNumero(m.dose), m.unidade),
+    m.via,
+    m.intervalo,
+    m.se_necessario ? 'se necessário' : '',
+    m.acm ? 'ACM' : '',
+    m.correr_em ? `correr em ${m.correr_em} ${m.correr_em_tempo || ''}`.trim() : '',
+    m.velocidade_infusao ? `vel. ${formataNumero(m.velocidade_infusao)} ${m.velocidade_infusao_unidade || ''}`.trim() : '',
+    m.medicamento_do_paciente ? 'medicamento do paciente' : '',
+  ].filter((p) => p && String(p).trim());
+  return partes.join(' • ');
+}
+
+function secaoPrescricoes(doc, prescricoes) {
+  K.secao(doc, 'Prescrições', prescricoes.length);
+  if (!prescricoes.length) return K.vazio(doc, 'Nenhuma prescrição registrada.');
+
+  prescricoes.forEach((p, i) => {
+    if (i > 0) K.separador(doc);
+    const validade = p.hora_ini !== null && p.hora_ini !== undefined
+      ? `início ${String(p.hora_ini).padStart(2, '0')}h${p.horas_validade ? `, ${p.horas_validade}h de validade` : ''}`
+      : '';
+    K.subtitulo(
+      doc,
+      `Prescrição nº ${p.id} — ${formataData(p.data)}${p.adicional ? ' (adicional)' : ''}${p.cancelada ? ' — CANCELADA' : ''}`,
+      juntar(p.profissional, validade ? `• ${validade}` : '')
+    );
+    if (p.cancelada && p.motivo_cancelamento) {
+      doc.font('Helvetica-Oblique').fontSize(8).fillColor(K.COR.alerta).text(`Motivo do cancelamento: ${limparTexto(p.motivo_cancelamento)}`);
+    }
+
+    if (p.medicamentos.length) {
+      K.tabela(doc, [
+        { titulo: 'Medicamento', largura: 3 },
+        { titulo: 'Posologia', largura: 3 },
+        { titulo: 'Observação', largura: 2.4 },
+      ], p.medicamentos.map((m) => [m.medicamento, descreverMedicamento(m), limparTexto(m.obs)]));
+    }
+    if (p.dietas.length) {
+      doc.font('Helvetica-Bold').fontSize(8.5).fillColor(K.COR.suave).text('Dieta');
+      p.dietas.forEach((d) => {
+        doc.font('Helvetica').fontSize(9).fillColor(K.COR.texto)
+          .text(`• ${juntar(d.dieta, d.qtde ? `${formataNumero(d.qtde)} ${d.unidade || ''}` : '', d.intervalo)}${d.recomendacao ? ` — ${limparTexto(d.recomendacao)}` : ''}`);
+      });
+      doc.moveDown(0.2);
+    }
+    if (p.recomendacoes.length) {
+      doc.font('Helvetica-Bold').fontSize(8.5).fillColor(K.COR.suave).text('Cuidados / recomendações');
+      p.recomendacoes.forEach((r) => {
+        doc.font('Helvetica').fontSize(9).fillColor(K.COR.texto)
+          .text(`• ${limparTexto(juntar(r.recomendacao, r.complemento ? `— ${r.complemento}` : '', K.texto(r.intervalo) ? `(${K.texto(r.intervalo)})` : '', r.se_necessario ? '[se necessário]' : ''))}`);
+      });
+    }
+    if (p.observacao) {
+      doc.moveDown(0.2);
+      doc.font('Helvetica-Oblique').fontSize(8.5).fillColor(K.COR.suave).text(`Observação: ${limparTexto(p.observacao)}`);
+    }
+    if (!p.medicamentos.length && !p.dietas.length && !p.recomendacoes.length) {
+      K.vazio(doc, 'Sem itens ativos nesta prescrição.');
+    }
+  });
+}
+
+function secaoProcedimentos(doc, procedimentos) {
+  if (!procedimentos.length) return;
+  K.secao(doc, 'Procedimentos', procedimentos.length);
+  K.tabela(doc, [
+    { titulo: 'Data/hora', largura: 1.3 },
+    { titulo: 'Procedimento', largura: 3 },
+    { titulo: 'Qtde', largura: 0.5, alinhamento: 'center' },
+    { titulo: 'Complemento / justificativa', largura: 2.6 },
+    { titulo: 'Profissional', largura: 2 },
+  ], procedimentos.map((p) => [
+    formataDataHora(p.data_hora), p.procedimento, p.qtde,
+    limparTexto(juntar(p.complemento, p.justificativa)), p.profissional,
+  ]));
+}
+
+function secaoExames(doc, exames) {
+  K.secao(doc, 'Exames solicitados', exames.length);
+  if (!exames.length) return K.vazio(doc, 'Nenhum exame solicitado.');
+  K.tabela(doc, [
+    { titulo: 'Data', largura: 1.3 },
+    { titulo: 'Exame', largura: 3 },
+    { titulo: 'Hipótese diagnóstica / justificativa', largura: 2.8 },
+    { titulo: 'Resultado', largura: 0.9, alinhamento: 'center' },
+    { titulo: 'Solicitante', largura: 2 },
+  ], exames.map((e) => [
+    formataDataHora(e.data_solicitacao),
+    juntar(e.exame, e.complemento ? `(${e.complemento})` : ''),
+    limparTexto(juntar(e.hipoteses_diagnosticas, e.justificativa)),
+    e.resultado_recebido ? 'Recebido' : '-',
+    e.solicitante,
+  ]));
+}
+
+function secaoTransferencias(doc, transferencias) {
+  if (!transferencias.length) return;
+  K.secao(doc, 'Movimentação de leitos', transferencias.length);
+  K.tabela(doc, [
+    { titulo: 'Data/hora', largura: 1.3 },
+    { titulo: 'Origem', largura: 2.5 },
+    { titulo: 'Destino', largura: 2.5 },
+    { titulo: 'Motivo / obs.', largura: 3 },
+  ], transferencias.map((t) => [dataEHora(t.data, t.hora), t.origem, t.destino, juntar(t.motivo, t.obs)]));
+}
+
+function secaoResumoAlta(doc, resumos) {
+  if (!resumos.length) return;
+  K.secao(doc, 'Resumo de alta', resumos.length);
+  resumos.forEach((r, i) => {
+    if (i > 0) K.separador(doc);
+    K.subtitulo(doc, formataDataHora(r.data_hora), r.profissional || '');
+    [['Resumo', r.resumo], ['Tratamento realizado', r.tratamento], ['Complicações', r.complicacao], ['Observações', r.observacoes]]
+      .filter(([, v]) => v)
+      .forEach(([rotulo, valor]) => {
+        doc.font('Helvetica-Bold').fontSize(8.5).fillColor(K.COR.suave).text(rotulo);
+        renderizarConteudo(doc, valor);
+        doc.moveDown(0.2);
+      });
+  });
+}
+
+function secaoReceitas(doc, receitas) {
+  if (!receitas.length) return;
+  K.secao(doc, 'Receitas de alta', receitas.length);
+  receitas.forEach((r, i) => {
+    if (i > 0) K.separador(doc);
+    K.subtitulo(doc, formataDataHora(r.data_hora), juntar(r.profissional, r.registro_profissional ? `— ${r.registro_profissional}` : ''));
+    if (r.itens.length) {
+      r.itens.forEach((it, idx) => {
+        K.garantirEspaco(doc, 30);
+        doc.font('Helvetica-Bold').fontSize(9).fillColor(K.COR.texto)
+          .text(`${idx + 1}. ${limparTexto(juntar(it.medicamento, it.qtde ? `— ${it.qtde}` : ''))}`);
+        const pos = juntar(
+          it.modo_usar,
+          !it.modo_usar ? juntar(formataNumero(it.dose), it.unidade, it.via, it.intervalo) : '',
+          it.duracao ? `por ${it.duracao}` : ''
+        );
+        if (pos) doc.font('Helvetica').fontSize(9).text(`    ${limparTexto(pos)}`);
+      });
+    } else if (r.receita_texto) {
+      renderizarConteudo(doc, r.receita_texto);
+    } else {
+      K.vazio(doc, 'Receita sem itens registrados.');
+    }
+    if (r.obs) {
+      doc.moveDown(0.2);
+      doc.font('Helvetica-Oblique').fontSize(8.5).fillColor(K.COR.suave).text(`Obs.: ${limparTexto(r.obs)}`);
+    }
+  });
+}
+
+function secaoAtestados(doc, atestados) {
+  if (!atestados.length) return;
+  K.secao(doc, 'Atestados', atestados.length);
+  K.tabela(doc, [
+    { titulo: 'Emitido em', largura: 1.3 },
+    { titulo: 'Período', largura: 2 },
+    { titulo: 'Acompanhante', largura: 2 },
+    { titulo: 'Observação', largura: 2.5 },
+    { titulo: 'Profissional', largura: 2 },
+  ], atestados.map((a) => [
+    formataDataHora(a.data_hora),
+    a.data_ini ? `${formataData(a.data_ini)} a ${formataData(a.data_fin)}${a.dias ? ` (${a.dias} dia(s))` : ''}` : (a.horas ? `${a.horas} hora(s)` : ''),
+    a.acompanhante ? (a.nome_acompanhante || 'Sim') : '',
+    limparTexto(a.obs),
+    a.profissional,
+  ]));
+}
+
+function secaoObito(doc, obito) {
+  if (!obito) return;
+  K.secao(doc, 'Óbito');
+  K.grade(doc, [
+    ['Data/hora', dataEHora(obito.data, obito.hora)],
+    ['Declaração de óbito', obito.declaracao],
+    ['Causa (CID)', cidTexto(obito.cid, obito.cid_desc), { span: 2 }],
+  ], 4);
+}
+
+/* ============================== Documento ============================== */
+
+function gerarPdf(prontuario) {
+  const a = prontuario.atendimento;
+  const doc = new PDFDocument({
+    size: 'A4',
+    margins: { top: 30, bottom: 45, left: 32, right: 32 },
+    bufferPages: true,
+    info: {
+      Title: `Prontuário - atendimento ${a.nro_intern}`,
+      Author: 'GHosp - Consulta de prontuários',
+      Subject: 'Prontuário do atendimento',
+    },
+  });
+
+  K.configurarCabecalho(
+    doc,
+    'PRONTUÁRIO DO ATENDIMENTO',
+    `Atendimento nº ${a.nro_intern}  •  ${a.nome_paciente}  •  Entrada ${dataEHora(a.data_intern, a.int_hora)}`
+  );
+
+  secaoIdentificacao(doc, a);
+  secaoDiagnosticos(doc, a, prontuario.cids);
+  secaoTriagens(doc, prontuario.triagens);
+  secaoSinaisVitais(doc, prontuario.sinaisVitais);
+  secaoEvolucoes(doc, prontuario.evolucoes);
+  secaoPrescricoes(doc, prontuario.prescricoes);
+  secaoProcedimentos(doc, prontuario.procedimentos);
+  secaoExames(doc, prontuario.exames);
+  secaoTransferencias(doc, prontuario.transferencias);
+  secaoResumoAlta(doc, prontuario.resumosAlta);
+  secaoReceitas(doc, prontuario.receitasAlta);
+  secaoAtestados(doc, prontuario.atestados);
+  secaoObito(doc, prontuario.obito);
+
+  K.finalizarRodape(doc, `Atendimento nº ${a.nro_intern} — ${a.nome_paciente}`);
+  doc.end();
   return doc;
 }
 
-module.exports = { gerarPdf };
+module.exports = { gerarPdf, htmlParaParagrafos, prepararConteudo };
